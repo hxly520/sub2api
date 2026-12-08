@@ -93,10 +93,10 @@ func (e *OpenAIImagesUpstreamError) clientMessage() string {
 		return "Upstream request failed"
 	}
 	if trimmed := strings.TrimSpace(e.Message); trimmed != "" {
-		return trimmed
+		return sanitizeClientUpstreamErrorMessage(trimmed)
 	}
 	if trimmed := strings.TrimSpace(e.Code); trimmed != "" {
-		return trimmed
+		return sanitizeClientUpstreamErrorMessage(trimmed)
 	}
 	return "Upstream request failed"
 }
