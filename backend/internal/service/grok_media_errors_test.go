@@ -28,7 +28,7 @@ func TestGrokMediaUpstreamErrorFields(t *testing.T) {
 		{"flat error", 400, `{"code":"invalid_image","error":"Image could not be decoded."}`, "Image could not be decoded.", "invalid_image"},
 		{"nested error", 400, `{"code":"outer","error":{"code":"invalid_size","message":"Invalid size."}}`, "Invalid size.", "invalid_size"},
 		{"message without code", 400, `{"error":"Invalid size."}`, "Invalid size.", ""},
-		{"redact full upstream code URL", 400, `{"error":"Invalid size.","code":"https://example.test?key=secret&n=1"}`, "Invalid size.", "[upstream URL]"},
+		{"redact code query", 400, `{"error":"Invalid size.","code":"https://example.test?key=secret&n=1"}`, "Invalid size.", "https://example.test?key=***&n=1"},
 		{"unknown object", 400, `{"error":{"debug":"private diagnostic"},"code":{"debug":"private code"}}`, "xAI upstream returned status 400", ""},
 		{"content refusal", 403, `{"code":"permission-denied","error":"Content violates usage guidelines."}`, "Content violates usage guidelines.", "permission-denied"},
 	} {
@@ -54,7 +54,6 @@ func TestGrokMediaUpstreamErrorFields(t *testing.T) {
 				require.False(t, gjson.GetBytes(recorder.Body.Bytes(), "error.code").Exists())
 			}
 			require.NotContains(t, recorder.Body.String(), "secret")
-			require.NotContains(t, recorder.Body.String(), "example.test")
 			require.NotContains(t, recorder.Body.String(), "private")
 			require.Zero(t, repo.tempUnschedCalls)
 			require.Zero(t, repo.rateLimitedCalls)
@@ -90,7 +89,7 @@ func TestGrokMediaErrorRewritesKeepPriority(t *testing.T) {
 				BindErrorPassthroughService(c, rules)
 				wantStatus, wantMessage = http.StatusUnprocessableEntity, "Configured error"
 				if tt.passthroughBody {
-					wantMessage = "Original error: [upstream URL]"
+					wantMessage = "Original error: https://example.test?access_token=***"
 				}
 			}
 			svc := &OpenAIGatewayService{accountRepo: &grokQuotaAccountRepo{}}
@@ -102,7 +101,6 @@ func TestGrokMediaErrorRewritesKeepPriority(t *testing.T) {
 			require.Equal(t, wantStatus, recorder.Code)
 			require.Equal(t, wantMessage, gjson.GetBytes(recorder.Body.Bytes(), "error.message").String())
 			require.False(t, gjson.GetBytes(recorder.Body.Bytes(), "error.code").Exists())
-			require.NotContains(t, recorder.Body.String(), "example.test")
 		})
 	}
 }

@@ -212,13 +212,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.MediaBalanceHoldRequestID != "" {
-		newBalance, err := r.captureMediaBalanceHold(ctx, tx, cmd)
-		if err != nil {
-			return err
-		}
-		result.NewBalance = &newBalance
-	} else if cmd.BalanceCost > 0 {
+	if cmd.BalanceCost > 0 {
 		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 		if err != nil {
 			return err

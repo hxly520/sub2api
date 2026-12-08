@@ -43,16 +43,8 @@ type UsageBillingCommand struct {
 	APIKeyRateLimitCost float64
 	AccountQuotaCost    float64
 
-	// MediaBalanceHoldRequestID identifies an atomic media balance hold. When
-	// set, Apply settles the hold in the same transaction as usage billing
-	// instead of deducting BalanceCost a second time.
-	MediaBalanceHoldRequestID  string
-	MediaBalanceHoldActualCost float64
-
-	// AccountQuotaHasDailyLimit / AccountQuotaHasWeeklyLimit record the account
-	// quota dimensions known while constructing the command. They select the
-	// appropriate atomic increment statement and are not part of the idempotency
-	// fingerprint.
+	// AccountQuotaHasDailyLimit / AccountQuotaHasWeeklyLimit 记录构造命令时账号是否设置了日/周上限，
+	// 只用于选择账号配额累加语句，不参与幂等指纹；实际累加哪些维度以数据库中的账号配置为准。
 	AccountQuotaHasDailyLimit  bool
 	AccountQuotaHasWeeklyLimit bool
 }
@@ -62,12 +54,6 @@ func (c *UsageBillingCommand) Normalize() {
 		return
 	}
 	c.RequestID = strings.TrimSpace(c.RequestID)
-	c.MediaBalanceHoldRequestID = strings.TrimSpace(c.MediaBalanceHoldRequestID)
-	if c.MediaBalanceHoldActualCost < 0 {
-		c.MediaBalanceHoldActualCost = 0
-	} else if c.MediaBalanceHoldRequestID != "" {
-		c.MediaBalanceHoldActualCost = normalizeMediaBalanceAmount(c.MediaBalanceHoldActualCost)
-	}
 	if strings.TrimSpace(c.RequestFingerprint) == "" {
 		c.RequestFingerprint = buildUsageBillingFingerprint(c)
 	}
@@ -148,10 +134,6 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 		c.APIKeyRateLimitCost,
 		c.AccountQuotaCost,
 	)
-	if holdRequestID := strings.TrimSpace(c.MediaBalanceHoldRequestID); holdRequestID != "" {
-		raw += "|hold=" + holdRequestID
-		raw += fmt.Sprintf("|hold_actual=%0.10f", c.MediaBalanceHoldActualCost)
-	}
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
 	}
@@ -248,16 +230,6 @@ type UsageBillingRepository interface {
 	ReleaseBatchImageBalance(ctx context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error)
 }
 
-// MediaBalanceHoldRepository is implemented by the SQL billing repository.
-// It is deliberately kept separate from UsageBillingRepository so existing
-// test doubles and batch-image integrations remain source compatible.
-type MediaBalanceHoldRepository interface {
-	ReserveMediaBalance(ctx context.Context, cmd *MediaBalanceHoldCommand) (*MediaBalanceHoldResult, error)
-	MarkMediaBalanceDispatched(ctx context.Context, cmd *MediaBalanceHoldCommand) (*MediaBalanceHoldResult, error)
-	MarkMediaBalanceForCapture(ctx context.Context, cmd *MediaBalanceHoldCommand, actualCost float64) (*MediaBalanceHoldResult, error)
-	ReleaseMediaBalance(ctx context.Context, cmd *MediaBalanceHoldCommand) (*MediaBalanceHoldResult, error)
-}
-
 // UsageBillingBatchOutcome 是合并结算中单条命令的结果：Err 非空时 Result 为 nil。
 type UsageBillingBatchOutcome struct {
 	Result *UsageBillingApplyResult
@@ -269,6 +241,5 @@ type UsageBillingBatchRepository interface {
 	UsageBillingRepository
 	// ApplyBatch 在一个事务内结算同一用户的多条命令，各条结果与按 cmds 顺序逐条调用 Apply 一致，
 	// 返回值与 cmds 一一对应。返回 error 时没有任何命令生效；提交请求发出后连接中断时提交结果未知，与 Apply 相同。
-	// Media-hold captures use Apply only: they have their own settlement and locking rules.
 	ApplyBatch(ctx context.Context, cmds []*UsageBillingCommand) ([]UsageBillingBatchOutcome, error)
 }

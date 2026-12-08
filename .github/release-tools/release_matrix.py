@@ -63,6 +63,14 @@ def plan(args):
         tagged_sha = subprocess.check_output(['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'], text=True).strip()
         if sha != tagged_sha:
             raise ValueError('checkout does not match the selected release tag')
+        committed = VERSION_FILE.read_text().strip()
+        if committed != version:
+            # Source builds of the tag (go build, archives, Docker builds without .git)
+            # embed this file, so the tagged commit itself must carry the new version.
+            raise ValueError(
+                f'{VERSION_FILE} at {tag} is {committed!r}, expected {version!r}; '
+                'commit the VERSION bump first, then tag that commit'
+            )
     if not VERSION_RE.fullmatch(version):
         raise ValueError('invalid VERSION')
     VERSION_FILE.write_text(version + '\n')

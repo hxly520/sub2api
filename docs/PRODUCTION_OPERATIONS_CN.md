@@ -1,8 +1,10 @@
 # 生产运维、只读盘点与版本交接
 
+> **2026-12-08 当前升级边界**：只读快照显示生产 Sub2API 为 `0.2.24-52t.1`，尚未切换 v0.2.28 候选；快照及候选状态见 [`RELEASE_V0_2_28_52T_1_CN.md`](RELEASE_V0_2_28_52T_1_CN.md)，后续操作前须重新只读核验。候选媒体路由、任务、重试与计费全部遵循官方 v0.2.28；工作台用官方同步图片生成/编辑接口，不依赖对象存储；非官方 OpenAI 通用视频链路禁用。旧私有媒体 hold/task 仅审计，非终态查询为0，旧 video 非终态任务38条为2026年7月历史，不恢复、不自动退款或核销；不得清零官方 batch 共用的 `users.frozen_balance`。本次未改生产配置、数据库或容器。
+
 本文档记录私有 Sub2API 的生产拓扑、只读盘点基线、镜像发布边界和版本交接流程。它只保存脱敏事实，不保存密码、API Key、数据库连接、证书私钥、Worker Secret、完整环境变量或原始日志。
 
-> **本轮生产边界（2026-11-21）**：候选 `v0.2.24-52t.1` 禁用提链与额度卡，其他二开保留；不操作任何运行容器、宿主静态页面、代理和数据库。当前生产镜像、迁移、在途媒体及旧入口的实际状态仍待 SSH 只读核验。`2026-10-24` 的镜像、缓存、开关和终态记录仅作历史。当前证据、回退限制和待办见[升级交接](RELEASE_V0_2_24_52T_1_CN.md)。
+> **历史边界（2026-11-21）**：v0.2.24 候选曾以移除提链/额度卡、保留私有媒体规则为范围。该记录已被 v0.2.28 决策取代；该版本的范围和生产证据见[历史交接](RELEASE_V0_2_24_52T_1_CN.md)，不得作为当前候选功能或当前生产状态依据。
 
 > **历史发布与生产边界（2026-10-24）**：`v0.2.18-52t.1` 已发布并仅缓存服务器；提链/额度卡已从该发布源码移除，但当时生产仍 `0.2.15-52t.1`，没有因发布或缓存而停用旧入口，尚未完成新版本生产业务验收。历史接口、配置、账本和回滚步骤仅留审计，不作为恢复旧产品的指令；`194_link_cards.sql` 原文件/checksum/历史保留，runner 精确跳过，历史 Key 和非用户资金媒体冻结不得回落普通余额。
 
@@ -12,15 +14,24 @@
 - 最终 PR HEAD `1f2b4158bc3c7874b860d47f4cc18ccf3d10b400` 的 [CI 40056021267](https://github.com/hxly520/sub2api/actions/runs/40056021267) 与 [安全扫描 40056021225](https://github.com/hxly520/sub2api/actions/runs/40056021225) 全通过；精确 Tag [Release 40056966532](https://github.com/hxly520/sub2api/actions/runs/40056966532) 18/18 jobs 成功，包含同 Tag 质量/安全与隔离 PostgreSQL 回归。实际 GoReleaser `v2.19.0`，`SIMPLE_RELEASE=false`、`DRY_RUN=false`；五平台归档、checksums 与双架构 GHCR 已回读核验。linux/amd64 归档完整下载校验通过，其余四项 API digest 与 checksums 一致，未宣称全部完整下载。
 - 镜像 `ghcr.io/hxly520/sub2api:0.2.18-52t.1`，index `sha256:5a3abb7da355d5e9df8bf203aca79e84c53e5d6215720034580f01160bc262fc`，amd64 image/config ID `sha256:349f72bd5cf69d4f139412ac95cdc662fd7cb93cc52d571bf428800bee402101`。北京时间 **2026-10-24 11:30:30–11:31:06**（UTC `03:30:30–03:31:06Z`）服务器仅 pull 缓存，并通过无网络、只读、无挂载、覆盖 entrypoint 的 `-version` / `pg_dump --version` 冒烟；五生产容器的 ID、镜像、启动时间、健康状态、重启数严格不变。
 - 生产仍运行 `ghcr.io/hxly520/sub2api:0.2.15-52t.1`、healthy、restart `0`；积分既有 restart `1` 未变，工作台没有 healthcheck，不误写为 healthy。没有执行 Compose、生产迁移或重启，未修改 PostgreSQL、Redis、Nginx、其他容器或宿主首页/帮助静态资产。镜像缓存不等于生产切换，人工切换及新版本生产业务验收仍待维护者执行。
-- 本发布移除 Sub2API 提链及独立额度卡中心运行时；`194_link_cards.sql` 原文件/checksum、迁移历史和账本仅审计保留，runner 精确跳过，旧 Key/非用户资金媒体冻结失败关闭，不扣退创建者普通余额。生产旧开关未修改，不能把源码移除写成生产已停用。保留积分/签到、既有媒体/视频冻结释放核销、统一媒体接口、TTFT、Codex 48 KiB 头部保护、可盈支付、首页与帮助契约；Seedance 维持官方后扣费。
+- **该 bullet 为 v0.2.18 历史发布范围，不是当前候选声明**：当时保留私有媒体冻结/核销等实现；这些媒体规则已于 2026-12-08 退役。积分/签到、TTFT、Codex 48 KiB 头部保护、可盈支付、首页与帮助仍属于当前保留范围。
 - 用户确认分组生图开关 true/false 均保留。官方 `246_enable_gemini_image_generation_groups.sql` 文件/checksum 不改，runner 仅对精确文件名及已审查 hash 不执行开启 SQL，首次同事务记录原身份，未知 hash 失败关闭；最终提交及同 Tag PostgreSQL 回归通过。生产尚未执行新迁移。详细证据与人工切换边界见 [v0.2.18 发布交接](RELEASE_V0_2_18_52T_1_CN.md)。
 
 
-最新生产事实以本文件第 0 节最新日期的只读核验为准；历史 v0.2.15 发布交接见 [v0.2.15-52t.1 发布记录](RELEASE_V0_2_15_52T_1_CN.md)；[2026-07-31 积分激活与后续候选交接](PRODUCTION_DEPLOYMENT_20260731_CN.md) 和 [2026-07-30 v0.1.168 候选与积分系统生产记录](PRODUCTION_DEPLOYMENT_20260730_CN.md) 只保留分日期的历史证据。后续排障不得把历史文档中的旧积分镜像、disabled policy 或迁移数量当成现状。
+最新生产事实以第 0.18 节链接的 2026-12-08 只读交接为准；第 0 节其余版本和容器快照均为各自日期的历史证据。历史 v0.2.15 发布交接见 [v0.2.15-52t.1 发布记录](RELEASE_V0_2_15_52T_1_CN.md)；[2026-07-31 积分激活与后续候选交接](PRODUCTION_DEPLOYMENT_20260731_CN.md) 和 [2026-07-30 v0.1.168 候选与积分系统生产记录](PRODUCTION_DEPLOYMENT_20260730_CN.md) 只保留分日期的历史证据。后续排障不得把历史文档中的旧积分镜像、disabled policy 或迁移数量当成现状。
 
-## 0. 最近已核验生产事实（运行态只读核验至 2026-10-24，其余按各自日期）
+## 0. 生产事实索引与历史快照（每条以所标日期为准）
 
-### 0.17 2026-10-24 v0.2.18 已发布并缓存；生产仍 v0.2.15
+> 除 `0.18` 外，本节所有带日期的 `0.x` 条目均为历史快照；其中“当前/本轮”等措辞只描述该条目标注日期的情况，不代表现行媒体实现或当前生产状态。
+
+### 0.18 2026-12-08 v0.2.28 候选与生产只读快照
+
+- 当前只读快照及准确运行版本、容器状态、旧私有 media hold/task 聚合和候选门禁见 [`v0.2.28 升级交接`](RELEASE_V0_2_28_52T_1_CN.md)。该快照不是持续状态保证；操作前重新核验。
+- v0.2.28 候选的现行媒体行为以官方实现为准。独立画布工作台使用官方同步 `/v1/images/generations` 和 `/v1/images/edits`，不依赖对象存储；其他调用方只有在明确启用官方异步图片接口时才需配置对象存储。
+- 非官方 OpenAI 通用视频模型适配已停用；视频请求只按官方路由、分组/模型准入与官方计费语义处理。候选不创建私有媒体冻结，不运行私有任务清算 worker，不生成 `video.52token.org` 签名图片/视频 URL。已有 Nginx/Worker 生产配置未由本轮修改，不能据此推定应用仍使用该代理。
+- 保留积分/签到、首字 Token/TTFT、Codex 响应头单值 48 KiB 保护、KeyingPay V2、首页/帮助和提链退役隔离。本轮只交付 Sub2API 镜像，由维护者手动替换；积分、工作台、数据库、Redis、Nginx不随之替换。
+
+### 0.17 历史快照：2026-10-24 v0.2.18 已发布并缓存；当时生产仍 v0.2.15
 
 - PR #17 已合入；最终 PR HEAD `1f2b4158bc3c7874b860d47f4cc18ccf3d10b400` 的 CI `40056021267` 和安全扫描 `40056021225` 全通过，精确 Tag Release `40056966532` 18/18 jobs成功。发布源码、Tag peeled commit、双平台 OCI revision 为 `d16c14b135fe8de25ce73850db51040c1cd8d679`，annotated Tag object `7b92303550f0b645a545f5a2e0a7771fe1396cdd`。实际 GoReleaser `v2.19.0`，full五平台归档和双架构GHCR已发布/回读；详细资产及平台digest见 [本轮交接](RELEASE_V0_2_18_52T_1_CN.md)。
 - 北京时间 `2026-10-24 11:30:30–11:31:06`（UTC `03:30:30–03:31:06Z`）仅拉取 `ghcr.io/hxly520/sub2api:0.2.18-52t.1`。index `sha256:5a3abb7da355d5e9df8bf203aca79e84c53e5d6215720034580f01160bc262fc`、amd64 image ID `sha256:349f72bd5cf69d4f139412ac95cdc662fd7cb93cc52d571bf428800bee402101`、OCI revision/version/source与本地证据一致；无网络、只读、无挂载、覆盖entrypoint的 `-version` 和 `pg_dump --version` 冒烟成功。没有启动候选默认业务或连接数据库。
@@ -214,7 +225,7 @@
 ## 1. 权威来源
 
 - 私有仓库：`hxly520/sub2api`。
-- 历史 v0.2.5 发布时，仓库已发布官方 `v0.2.5` 与完整私有兼容层的 `v0.2.5-52t.1` 候选；生产仍运行 `v0.2.1-52t.3`，新候选仅完成服务器缓存，精确状态以第 0.14 节为准。当前官方升级仍须保留 credit 审计、积分与签到、媒体冻结、公开首页、帮助中心和独立工作台契约；额度卡/提链只留不可变迁移与历史审计。
+- **历史 v0.2.5 发布记录**：当时发布官方 `v0.2.5` 与私有 `v0.2.5-52t.1` 候选；生产仍运行 `v0.2.1-52t.3`。该版本记录中提到的媒体冻结保留范围已于 2026-12-08 退役，不是当前升级要求。额度卡/提链只留不可变迁移与历史审计。
 - 当前生产 Sub2API、积分服务及其容器身份以第 0 节为准。自动化不得替换 Sub2API；积分服务允许在备份、不可变镜像、仅单服务 Compose 和完整验收边界内独立发布。
 - `2026-08-01 22:34 CST` 仅更新积分服务镜像和运行门禁：本地归档 SHA256 为 `bbf7d051b2295f230e65d80b77d5ecaf7dac0a049a576fa78e04eb586583ce1f`，服务器 `docker load` 后运行 `bee059a1cec5`，启动健康、restart `0`、无启动错误；Sub2API 容器未更换版本。`POINTS_SYSTEM_ENABLED=true`、`POINTS_USER_ACCESS_MODE=all`，两份 preview list 为空；当前签名 user-access 对用户 1、2、11、174、187 均返回 `200/allowed=true`。
 - 生图工作台唯一源码：[`hxly520/infinite-canvas`](https://github.com/hxly520/infinite-canvas) 的 `main`；它独立于Sub2API版本发布。
@@ -252,7 +263,7 @@
 - 核销前发现24条历史异常冻结，共 `2.42 U`。逐条关联媒体任务和成功结果后，22条无出图证据的冻结退款 `2.32 U`；2条存在成功出图证据的冻结按原报价结算 `0.10 U`，对应 hold ID `298`、`323`。
 - 核销在单一数据库事务中执行，完成后旧异常冻结为0；相关余额缓存随后失效。生产 Sub2API 镜像、容器、Nginx和画布工作台均未变更。
 - 审计记录为 `audit_logs.id=3339`，request ID `hold-reconcile-20260729`。操作前回滚快照位于 `/home/api/sub2api-deploy/backups/media-hold-reconcile-before-20260729-195009.jsonl`，SHA256 为 `57770ff7ca39ba929a66efd8dce7c180babf887768dc0d39852055dd3b327fdd`。
-- 私有提交 `9f1b6bae` 增加明确失败即时退款、未知终态保留冻结、成功费用按报价封顶及全站到期冻结后台核销；该功能曾包含在 `v0.1.169-1a4a690dd999` 生产基线中，当前兼容候选继续保留，后续升级仍须持续检查后台核销审计和异常冻结聚合。
+- 私有提交 `9f1b6bae` 曾增加明确失败即时退款、未知终态保留冻结、成功费用按报价封顶及全站到期冻结后台核销；该功能曾包含在 `v0.1.169-1a4a690dd999` 历史生产基线中。2026-12-08 决策已将私有媒体冻结/核销退役；本条保留为历史实现及当时资金事件审计，不构成当前 worker 或核销要求。
 
 ### 2.2 2026-07-30 历史运行基线
 
@@ -283,7 +294,7 @@
 - 发现 10 条超过 30 分钟、无成功 usage/任务证据的同步图片 `dispatched` 冻结，共 `1.02 U`；用户 1 为 `0.20 U`，用户 160 为 `0.82 U`。root-only 操作前备份位于 `/home/api/sub2api-deploy/backups/media-hold-no-output-refund-20260731-092046`，custom dump SHA256 为 `77c60a5611000d4c3ae945f0ce71f85e99005393e1416a843a1ae5c98a9706b7`。
 - 固定 ID、总额、用户数和成功证据断言均通过后，在单一事务中把 10 条全部退款并标为 `released`；审计为 `audit_logs.id=3814`、request ID `hold-refund-no-output-20260731`。完成后 active hold、active 金额和非零冻结用户均为 0，Sub2API 未重启或替换。
 - 使用工作台精确自动质量参数的主分组请求在 99 秒后成功生成 1 图，hold `408` 已 `captured` `0.10 U`，usage `219522` 只记一次；生成后 active hold 和非零冻结用户仍为 0。参考图 SHA256 为 `bc8a8bcabcbdc33429d035e9be90d61bef539fbc03811b8bc53f575a93f5b6c6`。
-- 历史 `v0.1.169-1a4a690dd999` 已把同步 `/v1/images/generations` 未知终态冻结窗口从通用 24 小时缩短为 30 分钟；当前兼容候选继续保留该行为，明确失败仍即时退款，异步图片/视频仍使用 24 小时。后续升级不得回退该分流规则。
+- 历史 `v0.1.169-1a4a690dd999` 曾把同步 `/v1/images/generations` 未知终态冻结窗口从通用 24 小时缩短为 30 分钟，并按当时实现处理失败退款及异步任务窗口。该私有分流规则已退役；当前候选遵循官方媒体行为，不运行旧冻结窗口或清算 worker。
 
 ## 3. 域名和进程边界
 
@@ -303,12 +314,12 @@
 Cloudflare -> Nginx :443 -> 127.0.0.1:8080  Sub2API
                          -> 127.0.0.1:15731  独立画布工作台
                          -> 127.0.0.1:8090   独立积分服务
-Cloudflare Worker -> 加密媒体URL -> 上游媒体源
+（旧版私有媒体链路）Cloudflare Worker -> 加密媒体URL -> 上游媒体源
 ```
 
 - `api.52token.org` 是Sub2API完整API入口。
-- `image.52token.org` 只把允许的图片、Gemini、视频和任务路径转到Sub2API，其余页面转到独立画布工作台。
-- `video.52token.org` 源站对媒体路径固定返回404，必须由Cloudflare Worker截获。
+- 生产既有 Nginx `image.52token.org` 路径映射曾将获准的图片、Gemini、视频和任务路径转到 Sub2API，其余页面转到独立画布工作台；该映射是部署配置事实，不代表当前候选仍实现其旧私有路由。当前工作台图片走官方同步接口。
+- `video.52token.org` 源站对媒体路径固定返回404、由 Cloudflare Worker 截获，是既有生产 Nginx/Worker 配置快照；候选不生成私有签名媒体 URL，工作台同步图片不经过该域名。本轮不修改或清理这些配置。
 - `points.52token.org` 只开放一次性 ticket、积分页面资源和积分 API；根路径与公网健康路径返回404，无积分会话时页面和静态资源返回401。普通用户菜单、`/points` 和 user ticket 由 Sub2API 服务端按用户授权：`points_system.enabled=true` 时对全部有效用户开放；全局关闭时只允许 `points_system.preview_user_ids` 中的用户。积分服务还按当前生效 policy 对用户 ticket、页面、资源和 API 二次拦截；预览白名单不能绕过桥接完整性、policy、角色、ticket 或 session 校验。
 - `15731` 工作台源码不属于本仓库，唯一源码来源是 [`hxly520/infinite-canvas`](https://github.com/hxly520/infinite-canvas)。生产实际运行的是该仓库构建镜像内的 `/usr/share/nginx/html`。
 - `basketikun/infinite-canvas` 仅是工作台的上游参考与合并来源，不是52Token生产构建源；Sub2API仓库也不得复制一份工作台源码形成第三个来源。
@@ -322,16 +333,16 @@ Cloudflare Worker -> 加密媒体URL -> 上游媒体源
 - 用户入口仍在 Sub2API `/points` 的右侧内容区嵌入受票据保护的积分 iframe，左侧导航、Header、主题状态和上传 Logo 始终由 Sub2API 提供。已上线的积分 `e8d73f3e6655` 使用来源严格校验的实时主题同步，子页跟随 Sub2API 明暗切换但不能反向改写官方导航；父主题跨资料刷新持续生效，并用 Sub2API 的浅色中性层级、深色 `dark-950/dark-800/dark-700` 层级和 teal 主色覆盖表格、悬停、分页、状态标签及 Canvas。Taste 基线为 `VARIANCE 6 / MOTION 4 / DENSITY 5`，主积分焦点、低对比精密网格、真实同步状态、8 px 面板尺度和 reduced-motion 只作用于积分内容区；四张概览卡保持紧凑等高，两张记录表默认各 10 条并独立翻页。管理员在 `/admin/settings/points` 点击“打开积分配置”后，以新浏览器标签页打开受一次性管理员票据保护的独立策略台；原 Sub2API 设置页保持原位，页面底部不得再追加管理员 iframe。新标签页必须隔离 opener/referrer，并对浏览器拦截新窗口给出明确失败状态。
 - Nginx 仅对含一次性 ticket 的 `/launch` 关闭 access log，防止查询串落盘；`/app/`、`/admin/`、静态资源、API 以及所有拒绝、越权和限流请求都必须保留访问日志。`api.52token.org` 对 `/api/internal/points/credits` 的公网 `POST/OPTIONS` 精确返回 `404`，积分容器只通过 Docker 网络直连该接口。
 
-## 4. 四种图片模式
+## 4. 当前官方图片模式与退役私有模式审计
 
 | 模式 | 路由/触发方式 | 状态与结果存储 | 升级前检查 |
 | --- | --- | --- | --- |
-| 同步图片 | `/v1/images/generations`、`/v1/images/edits` | 当前请求；可选JSON空白保活 | 检查长请求、Cloudflare超时和真实终态 |
-| 私有provider异步 | 请求体 `async:true` | PostgreSQL `media_generation_tasks`、`media_balance_holds` | 检查在途任务、冻结余额、固定账号和终态lease |
-| 官方后缀异步 | `/v1/images/*/async`、`/v1/images/tasks/{id}` | Redis `image_task:*`，结果转存S3/R2 | 容器重启不能恢复处理中goroutine；升级前必须清空或等待在途任务 |
-| 内置批量图片 | `/v1/images/batches*`、前端 `/batch-image` | PostgreSQL `batch_image_*`；Redis队列、锁和重试；Gemini Files或Vertex GCS | 同时确认 `batch_image.enabled=true` 与 `queue_enabled=true`，检查ready/delayed/active/inflight |
+| 官方同步图片 | `/v1/images/generations`、`/v1/images/edits` | 当前 HTTP 请求 | 工作台使用此模式；不依赖对象存储。检查官方响应、错误和浏览器交付，不触发重复生成 |
+| 官方后缀异步图片 | `/v1/images/*/async`、`/v1/images/tasks/{id}` | Redis `image_task:*`，结果按官方配置转存对象存储 | 默认未启用；仅有调用方实际使用时核验开关和完整对象存储配置及官方重启限制。工作台不调用此模式 |
+| 官方内置批量图片 | `/v1/images/batches*`、前端 `/batch-image` | PostgreSQL `batch_image_*`；Redis队列/锁/重试及官方供应商存储 | 按官方配置核验队列/worker和任务；保留官方账务，包括其使用的 `users.frozen_balance`，不得清零 |
+| 旧私有 provider 异步图片（已退役） | 历史请求体 `async:true` | 历史 `media_generation_tasks`、`media_balance_holds` | 只读审计历史任务/hold；不启动旧 worker、不续跑、不自动核销、退款或清理 |
 
-图片本体和用户浏览器IndexedDB内容不在生产数据库盘点范围。四种模式共用部分路由、账号选择和计费代码，但恢复语义不同，官方升级时禁止互相覆盖。`infinite-canvas` 的画布、素材、生成记录和API Key主要保存在浏览器本地；容器没有数据卷不代表工作台升级没有本地数据兼容风险。
+图片本体和用户浏览器IndexedDB内容不在生产数据库盘点范围。当前图片同步、官方后缀异步和官方批量是不同的官方能力，工作台固定采用同步接口；旧私有 provider 异步为退役历史。`infinite-canvas` 的画布、素材、生成记录和API Key主要保存在浏览器本地；容器没有数据卷不代表工作台升级没有本地数据兼容风险。
 
 ## 5. 数据与迁移基线
 
@@ -389,7 +400,7 @@ Cloudflare Worker -> 加密媒体URL -> 上游媒体源
 4. `nginx -t`、生效server/upstream、Cloudflare来源判断、证书SAN和到期时间；不复制私钥。
 5. PostgreSQL readiness、数据库大小、迁移总数、checksum差异和任务状态聚合；不读取prompt、URL或凭据字段。
 6. Redis PING、持久化模式、内存、eviction、keyspace和队列长度；不转储任务内容。
-7. 四种图片模式的在途任务、失败、冻结余额、后台核销最近运行结果、worker队列和对象存储可用性；分别统计 active、capture_pending、captured、released，禁止只核对用户余额总数。
+7. 按实际启用的官方图片能力核验同步接口、官方异步开关/对象存储和官方批量队列；旧私有 `media_generation_tasks`/`media_balance_holds` 只做只读聚合审计，不运行私有核销 worker、不自动退款或清理，也不以 `users.frozen_balance` 总额推断私有 hold。
 8. 15731工作台的 `infinite-canvas` 镜像tag、digest、OCI revision、首页状态、API Base、模型开关和近时段错误；确认旧 `images` 目录未挂载且未被Nginx引用。
 9. 当前镜像与上一稳定镜像的tag、digest和数据库兼容边界。
 10. 仅审计历史提链 Key/在途/流水聚合，不读取或保存完整 Key；核验候选认证、缓存和结算对旧 Key 失败关闭、不会扣创建者普通余额。原 194 文件/checksum/历史记录保留且 runner 精确跳过；不得通过旧配置恢复产品。
@@ -402,10 +413,10 @@ Cloudflare Worker -> 加密媒体URL -> 上游媒体源
 
 1. 从完整克隆的当前私有 `main` 创建 `codex/upgrade-vX.Y.Z-*`。
 2. 获取并审阅目标官方Release tag；禁止直接跟随滚动官方 `main` 或部署官方 `latest`。
-3. 解决协议、调度、四种图片模式、媒体计费、历史提链 Key 失败关闭隔离、Nginx/Worker和支付冲突，并运行 `docs/PRIVATE_CUSTOMIZATION_CN.md` 第 6 节的现行门禁；历史测试记录不能代替当前候选验证。
+3. 解决协议、调度、官方图片模式/计费、官方视频准入、历史提链 Key 失败关闭隔离、Nginx与支付冲突，并运行 `docs/PRIVATE_CUSTOMIZATION_CN.md` 第 6 节的现行门禁；非官方 OpenAI 通用视频必须保持关闭。历史测试记录不能代替当前候选验证。
 4. 通过 CI 或受控本机构建环境构建私有镜像。版本取自 `backend/cmd/server/VERSION`，镜像标签必须包含版本和 commit；发布摘要必须记录 manifest digest、image ID 和传输归档 SHA256。
 5. Sub2API 新镜像只上传、导入或缓存，不立即替换运行容器；积分镜像可在 `points` schema 备份和旧镜像记录完成后独立更新。
-6. 升级窗口前确认没有不可恢复的 `image_task:*` 在途任务，批量队列可恢复，私有媒体任务没有异常冻结余额；历史提链 Key/在途数据只做只读审计，候选和回滚目标均须失败关闭，不得恢复旧入口或接回普通余额结算。
+6. 升级窗口按实际启用能力核验官方异步任务和批量队列；工作台同步接口不需要对象存储。旧私有媒体任务、hold及提链 Key/流水只做只读审计，不恢复旧 worker、不重跑任务、不执行自动核销/退款；候选和回滚目标均须隔离退役提链 Key。
 7. 只替换镜像引用，不同时调整账号、价格、Redis、Nginx或数据库参数。
 8. 上线后核对OCI revision、VERSION、health、DB/Redis、迁移、关键路由、任务终态和日志。
 
@@ -419,7 +430,7 @@ Cloudflare Worker -> 加密媒体URL -> 上游媒体源
 2. 在该仓库完成构建和测试，由 `.github/workflows/docker-image.yml` 发布 `ghcr.io/hxly520/infinite-canvas:sha-<commit>`。
 3. 记录完整commit、镜像tag和registry digest；生产Compose固定使用SHA tag或digest，禁止使用 `latest`。
 4. 只替换15731工作台镜像，不同时变更Sub2API、Nginx、Cloudflare或API Base。
-5. 联合回归 `/v1/images/*`、`/v1beta/models/*`、视频任务和媒体代理路径，并验证首页、静态资源、Image2/Gemini请求、参考图、IndexedDB与浏览器本地素材。
+5. 联合回归工作台同步 `/v1/images/generations`、`/v1/images/edits`、需要时的 `/v1beta/models/*`、官方支持的视频路径，并验证首页、静态资源、Image2/Gemini 请求、参考图、IndexedDB与浏览器本地素材；不再要求私有媒体代理路径。工作台同步图片不依赖对象存储。
 
 ### 9.2 独立积分系统发布与安全边界
 

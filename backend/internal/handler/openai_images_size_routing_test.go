@@ -114,8 +114,8 @@ func TestOpenAIGatewayHandlerImages_SizeTierRoutesToAllowedAccounts(t *testing.T
 
 	rec, _ := serveOpenAIImagesSizeRoutingRequest(handler, 3141, `{"model":"gpt-image-1","prompt":"draw a cat","size":"2880x2880"}`)
 
-	require.Equal(t, http.StatusBadGateway, rec.Code, "the stub upstream fails the creation request")
-	require.Equal(t, []int64{2}, upstream.calls(), "4K routes to a 4K account without replaying the dispatched creation")
+	require.Equal(t, http.StatusBadGateway, rec.Code, "the stub upstream fails every attempt")
+	require.Equal(t, []int64{2, 3}, upstream.calls(), "4K requests fail over only across 4K accounts")
 }
 
 func serveOpenAIResponsesSizeRoutingRequest(handler *OpenAIGatewayHandler, groupID int64, body string) (*httptest.ResponseRecorder, *gin.Context) {

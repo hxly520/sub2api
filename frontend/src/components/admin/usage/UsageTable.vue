@@ -44,6 +44,11 @@
           </div>
         </template>
 
+        <template #cell-username="{ row }">
+          <span v-if="row.user?.username?.trim()" class="text-sm text-gray-900 dark:text-white">{{ row.user.username.trim() }}</span>
+          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+        </template>
+
         <template #cell-api_key="{ row }">
           <span class="text-sm text-gray-900 dark:text-white">{{ row.api_key?.name || '-' }}</span>
         </template>
@@ -68,6 +73,14 @@
               </div>
               <div class="break-all text-gray-500 dark:text-gray-400">
                 <span class="mr-0.5">↳</span>{{ row.upstream_model }}
+              </div>
+            </div>
+            <div v-else-if="row.response_model && row.response_model !== row.model" class="space-y-0.5">
+              <div class="break-all font-medium text-gray-900 dark:text-white">
+                {{ row.model }}
+              </div>
+              <div class="break-all text-gray-500 dark:text-gray-400" :title="t('usage.responseModel')">
+                <span class="mr-0.5">↳</span>{{ row.response_model }}
               </div>
             </div>
             <span v-else class="font-medium text-gray-900 dark:text-white">{{ row.model }}</span>
@@ -317,7 +330,7 @@
   <Teleport to="body">
     <div
       v-if="tokenTooltipVisible"
-      ref="tokenTooltipRef"
+      ref="tokenTooltipEl"
       data-testid="token-tooltip"
       class="fixed z-[9999] pointer-events-none"
       :style="{
@@ -325,7 +338,7 @@
         top: tokenTooltipPosition.y + 'px'
       }"
     >
-      <div class="max-h-[calc(100vh-1rem)] max-w-[calc(100vw-1rem)] overflow-y-auto whitespace-normal rounded-lg border border-gray-700 bg-gray-900 px-3 py-2.5 text-xs text-white shadow-xl dark:border-gray-600 dark:bg-gray-800">
+      <div class="whitespace-nowrap rounded-lg border border-gray-700 bg-gray-900 px-3 py-2.5 text-xs text-white shadow-xl dark:border-gray-600 dark:bg-gray-800">
         <div class="space-y-1.5">
           <div>
             <div class="text-xs font-semibold text-gray-300 mb-1">{{ t('usage.tokenDetails') }}</div>
@@ -403,12 +416,7 @@
             <span class="font-semibold text-blue-400">{{ ((tokenTooltipData?.input_tokens || 0) + (tokenTooltipData?.output_tokens || 0) + (tokenTooltipData?.cache_creation_tokens || 0) + (tokenTooltipData?.cache_read_tokens || 0)).toLocaleString() }}</span>
           </div>
         </div>
-        <div
-          class="absolute top-1/2 h-0 w-0 -translate-y-1/2 border-b-[6px] border-t-[6px] border-b-transparent border-t-transparent"
-          :class="tokenTooltipPlacement === 'right'
-            ? 'right-full border-r-[6px] border-r-gray-900 dark:border-r-gray-800'
-            : 'left-full border-l-[6px] border-l-gray-900 dark:border-l-gray-800'"
-        ></div>
+        <div class="absolute right-full top-1/2 h-0 w-0 -translate-y-1/2 border-b-[6px] border-r-[6px] border-t-[6px] border-b-transparent border-r-gray-900 border-t-transparent dark:border-r-gray-800"></div>
       </div>
     </div>
   </Teleport>
@@ -417,7 +425,7 @@
   <Teleport to="body">
     <div
       v-if="tooltipVisible"
-      ref="tooltipRef"
+      ref="tooltipEl"
       data-testid="cost-tooltip"
       class="fixed z-[9999] pointer-events-none"
       :style="{
@@ -425,7 +433,7 @@
         top: tooltipPosition.y + 'px'
       }"
     >
-      <div class="max-h-[calc(100vh-1rem)] max-w-[calc(100vw-1rem)] overflow-y-auto whitespace-normal rounded-lg border border-gray-700 bg-gray-900 px-3 py-2.5 text-xs text-white shadow-xl dark:border-gray-600 dark:bg-gray-800">
+      <div class="whitespace-nowrap rounded-lg border border-gray-700 bg-gray-900 px-3 py-2.5 text-xs text-white shadow-xl dark:border-gray-600 dark:bg-gray-800">
         <div class="space-y-1.5">
           <!-- Cost Breakdown -->
           <div class="mb-2 border-b border-gray-700 pb-1.5">
@@ -547,22 +555,18 @@
             </div>
           </template>
         </div>
-        <div
-          class="absolute top-1/2 h-0 w-0 -translate-y-1/2 border-b-[6px] border-t-[6px] border-b-transparent border-t-transparent"
-          :class="tooltipPlacement === 'right'
-            ? 'right-full border-r-[6px] border-r-gray-900 dark:border-r-gray-800'
-            : 'left-full border-l-[6px] border-l-gray-900 dark:border-l-gray-800'"
-        ></div>
+        <div class="absolute right-full top-1/2 h-0 w-0 -translate-y-1/2 border-b-[6px] border-r-[6px] border-t-[6px] border-b-transparent border-r-gray-900 border-t-transparent dark:border-r-gray-800"></div>
       </div>
     </div>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
+import { getTooltipPosition } from '@/utils/floatingPanel'
 import { formatCacheTokens, formatMultiplier } from '@/utils/formatters'
 import { formatTokenPricePerMillion } from '@/utils/usagePricing'
 import { getUsageServiceTierLabel } from '@/utils/usageServiceTier'
@@ -719,16 +723,14 @@ const copyUpstreamRequestId = (upstreamRequestId: string) =>
 // Tooltip state - cost
 const tooltipVisible = ref(false)
 const tooltipPosition = ref({ x: 0, y: 0 })
+const tooltipEl = ref<HTMLElement | null>(null)
 const tooltipData = ref<AdminUsageLog | null>(null)
-const tooltipRef = ref<HTMLElement | null>(null)
-const tooltipPlacement = ref<'right' | 'left'>('right')
 
 // Tooltip state - token
 const tokenTooltipVisible = ref(false)
 const tokenTooltipPosition = ref({ x: 0, y: 0 })
+const tokenTooltipEl = ref<HTMLElement | null>(null)
 const tokenTooltipData = ref<AdminUsageLog | null>(null)
-const tokenTooltipRef = ref<HTMLElement | null>(null)
-const tokenTooltipPlacement = ref<'right' | 'left'>('right')
 
 const getRequestTypeLabel = (row: AdminUsageLog): string => {
   const requestType = resolveUsageRequestType(row)
@@ -766,46 +768,25 @@ const formatDuration = (ms: number | null | undefined): string => {
   return `${Math.floor(totalSec / 3600)}h ${Math.floor((totalSec % 3600) / 60)}m`
 }
 
-const clampTooltipValue = (value: number, min: number, max: number): number =>
-  Math.min(Math.max(value, min), Math.max(min, max))
-
-/** Keep teleported detail panels inside the viewport, including the first row. */
+// 浮层默认放在图标右侧，放不下时翻到左侧或贴视口边缘（见 getTooltipPosition）
 const placeTooltip = async (
-  anchor: DOMRect,
-  tooltip: { value: HTMLElement | null },
-  position: { value: { x: number; y: number } },
-  placement: { value: 'right' | 'left' }
+  rect: DOMRect,
+  tipEl: Ref<HTMLElement | null>,
+  position: Ref<{ x: number; y: number }>
 ) => {
-  const gap = 8
-  const margin = 8
-  placement.value = 'right'
-  position.value = {
-    x: anchor.right + gap,
-    y: anchor.top + anchor.height / 2,
-  }
-
+  // 先放在左上角渲染，测量时宽度不受右侧剩余空间挤压
+  position.value = { x: 0, y: 0 }
   await nextTick()
-  const tooltipElement = tooltip.value
-  const tooltipRect = tooltipElement && typeof tooltipElement.getBoundingClientRect === 'function'
-    ? tooltipElement.getBoundingClientRect()
-    : null
-  if (!tooltipRect) return
-
-  const viewportWidth = typeof window === 'undefined' ? tooltipRect.right : window.innerWidth
-  const viewportHeight = typeof window === 'undefined' ? tooltipRect.bottom : window.innerHeight
-  const canFlipLeft = anchor.left - gap - tooltipRect.width >= margin
-  const rightOverflow = anchor.right + gap + tooltipRect.width > viewportWidth - margin
-  const nextPlacement = rightOverflow && canFlipLeft ? 'left' : 'right'
-  const preferredX = nextPlacement === 'left'
-    ? anchor.left - gap - tooltipRect.width
-    : anchor.right + gap
-  const preferredY = anchor.top + anchor.height / 2 - tooltipRect.height / 2
-
-  placement.value = nextPlacement
-  position.value = {
-    x: clampTooltipValue(preferredX, margin, viewportWidth - margin - tooltipRect.width),
-    y: clampTooltipValue(preferredY, margin, viewportHeight - margin - tooltipRect.height),
-  }
+  if (!tipEl.value) return
+  const { width, height } = tipEl.value.getBoundingClientRect()
+  const { left, top } = getTooltipPosition(
+    rect,
+    { width, height },
+    document.documentElement.clientWidth || window.innerWidth,
+    window.innerHeight,
+    'right'
+  )
+  position.value = { x: left, y: top }
 }
 
 // Cost tooltip functions
@@ -814,7 +795,7 @@ const showTooltip = (event: MouseEvent, row: AdminUsageLog) => {
   const rect = target.getBoundingClientRect()
   tooltipData.value = row
   tooltipVisible.value = true
-  void placeTooltip(rect, tooltipRef, tooltipPosition, tooltipPlacement)
+  placeTooltip(rect, tooltipEl, tooltipPosition)
 }
 
 const hideTooltip = () => {
@@ -828,7 +809,7 @@ const showTokenTooltip = (event: MouseEvent, row: AdminUsageLog) => {
   const rect = target.getBoundingClientRect()
   tokenTooltipData.value = row
   tokenTooltipVisible.value = true
-  void placeTooltip(rect, tokenTooltipRef, tokenTooltipPosition, tokenTooltipPlacement)
+  placeTooltip(rect, tokenTooltipEl, tokenTooltipPosition)
 }
 
 const hideTokenTooltip = () => {

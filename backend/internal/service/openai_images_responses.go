@@ -38,9 +38,6 @@ type OpenAIImagesUpstreamError struct {
 	Message           string
 	Param             string
 	UpstreamRequestID string
-	// MediaOutcomeKnownFailed is based on the original upstream response, not
-	// on a status code later rewritten for client presentation.
-	MediaOutcomeKnownFailed bool
 
 	// SynthesizedFromModelText marks an error the gateway inferred from the
 	// model's plain-text output instead of reading it off a structured upstream
@@ -96,9 +93,7 @@ func (e *OpenAIImagesUpstreamError) clientMessage() string {
 		return "Upstream request failed"
 	}
 	if trimmed := strings.TrimSpace(e.Message); trimmed != "" {
-		if sanitized := sanitizeClientUpstreamErrorMessage(trimmed); sanitized != "" {
-			return sanitized
-		}
+		return trimmed
 	}
 	if trimmed := strings.TrimSpace(e.Code); trimmed != "" {
 		return trimmed
@@ -413,7 +408,7 @@ func buildOpenAIImagesResponsesRequest(parsed *OpenAIImagesRequest, toolModel st
 	req, _ = sjson.SetRawBytes(req, "input", input)
 
 	action := "generate"
-	if parsed.IsEdits() {
+	if parsed.IsEdits() || len(inputImages) > 0 {
 		action = "edit"
 	}
 	tool := []byte(`{"type":"image_generation","action":"","model":""}`)
@@ -656,13 +651,9 @@ func openAIImagesUpstreamErrorFromSSEPayload(payload []byte) *OpenAIImagesUpstre
 	}
 }
 
-// extractOpenAIImagesModelRefusal 从上游 SSE 响应体提取「模型未出图、改用文字拒绝」
-// 的拒绝文本（内容审核场景）。
-//
-// 上游 response.completed 无图时，模型常以 output_text / message 形式输出拒绝说明
-// （如“被安全系统判定为不适合生成”）。这类失败是内容策略拦截，重试/换账号均无效，
-// Plain text can also be a capability fallback, so classify it before
-// deciding whether the failure is retryable.
+// extractOpenAIImagesModelText collects textual terminal output from an image
+// request. A text response is evidence that the image tool did not produce an
+// image; its semantics still need classification before choosing a client error.
 func extractOpenAIImagesModelText(body []byte) string {
 	var b strings.Builder
 	collect := func(s string) {
@@ -679,10 +670,8 @@ func extractOpenAIImagesModelText(body []byte) string {
 		}
 		switch gjson.GetBytes(payload, "type").String() {
 		case "response.output_text.delta":
-			// 流式文本增量。
 			collect(gjson.GetBytes(payload, "delta").String())
 		case "response.completed", "response.output_item.done":
-			// 终态里的 message/output_text。
 			gjson.GetBytes(payload, "response.output").ForEach(func(_, item gjson.Result) bool {
 				if item.Get("type").String() == "message" {
 					item.Get("content").ForEach(func(_, part gjson.Result) bool {
@@ -709,13 +698,12 @@ func extractOpenAIImagesModelText(body []byte) string {
 	} else {
 		forEachOpenAISSEDataPayload(string(body), consumePayload)
 	}
-	refusal := strings.TrimSpace(b.String())
-	// 截断过长文本，避免把整段模型输出塞进错误响应。
-	const maxRefusal = 600
-	if len(refusal) > maxRefusal {
-		refusal = refusal[:maxRefusal]
+	text := strings.TrimSpace(b.String())
+	const maxText = 600
+	if len(text) > maxText {
+		return text[:maxText]
 	}
-	return refusal
+	return text
 }
 
 func isOpenAIImagesContentPolicyRefusal(text string) bool {
@@ -732,6 +720,8 @@ func isOpenAIImagesContentPolicyRefusal(text string) bool {
 	return false
 }
 
+// extractOpenAIImagesModelRefusal returns only text with an explicit safety or
+// moderation signal. Plain prompt suggestions are capability failures instead.
 func extractOpenAIImagesModelRefusal(body []byte) string {
 	text := extractOpenAIImagesModelText(body)
 	if !isOpenAIImagesContentPolicyRefusal(text) {
@@ -751,11 +741,10 @@ func openAIImagesTextFallbackErrorForText(text string) *OpenAIImagesUpstreamErro
 	}
 	if isOpenAIImagesContentPolicyRefusal(text) {
 		return &OpenAIImagesUpstreamError{
-			StatusCode:              http.StatusBadRequest,
-			ErrorType:               "image_generation_user_error",
-			Code:                    "content_policy_violation",
-			Message:                 sanitizeUpstreamErrorMessage(text),
-			MediaOutcomeKnownFailed: true,
+			StatusCode: http.StatusBadRequest,
+			ErrorType:  "image_generation_user_error",
+			Code:       "content_policy_violation",
+			Message:    sanitizeUpstreamErrorMessage(text),
 		}
 	}
 	return &OpenAIImagesUpstreamError{
@@ -835,12 +824,11 @@ func openAIImagesIncompleteUpstreamError(response gjson.Result) *OpenAIImagesUps
 		message = fmt.Sprintf("Upstream image generation incomplete: %s", reason)
 	}
 	return &OpenAIImagesUpstreamError{
-		StatusCode:              statusCode,
-		ErrorType:               errType,
-		Code:                    "response_incomplete",
-		Message:                 sanitizeUpstreamErrorMessage(message),
-		UpstreamRequestID:       strings.TrimSpace(response.Get("id").String()),
-		MediaOutcomeKnownFailed: true,
+		StatusCode:        statusCode,
+		ErrorType:         errType,
+		Code:              "response_incomplete",
+		Message:           sanitizeUpstreamErrorMessage(message),
+		UpstreamRequestID: strings.TrimSpace(response.Get("id").String()),
 	}
 }
 
@@ -857,13 +845,12 @@ func openAIImagesUpstreamErrorFromGJSON(errorObj gjson.Result, upstreamRequestID
 		message = "Upstream request failed"
 	}
 	return &OpenAIImagesUpstreamError{
-		StatusCode:              statusCode,
-		ErrorType:               errType,
-		Code:                    code,
-		Message:                 sanitizeUpstreamErrorMessage(message),
-		Param:                   param,
-		UpstreamRequestID:       strings.TrimSpace(upstreamRequestID),
-		MediaOutcomeKnownFailed: true,
+		StatusCode:        statusCode,
+		ErrorType:         errType,
+		Code:              code,
+		Message:           sanitizeUpstreamErrorMessage(message),
+		Param:             param,
+		UpstreamRequestID: strings.TrimSpace(upstreamRequestID),
 	}
 }
 
@@ -908,13 +895,12 @@ func openAIImagesUpstreamErrorFromHTTP(statusCode int, header http.Header, body 
 		requestID = strings.TrimSpace(header.Get("x-request-id"))
 	}
 	return &OpenAIImagesUpstreamError{
-		StatusCode:              statusCode,
-		ErrorType:               errType,
-		Code:                    code,
-		Message:                 message,
-		Param:                   param,
-		UpstreamRequestID:       requestID,
-		MediaOutcomeKnownFailed: IsDefinitiveMediaGenerationFailure(statusCode, body),
+		StatusCode:        statusCode,
+		ErrorType:         errType,
+		Code:              code,
+		Message:           message,
+		Param:             param,
+		UpstreamRequestID: requestID,
 	}
 }
 
@@ -971,11 +957,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 		"Upstream request failed",
 	); matched {
 		upErr := &OpenAIImagesUpstreamError{
-			StatusCode:              status,
-			ErrorType:               errType,
-			Message:                 errMsg,
-			UpstreamRequestID:       strings.TrimSpace(resp.Header.Get("x-request-id")),
-			MediaOutcomeKnownFailed: IsDefinitiveMediaGenerationFailure(resp.StatusCode, body),
+			StatusCode:        status,
+			ErrorType:         errType,
+			Message:           errMsg,
+			UpstreamRequestID: strings.TrimSpace(resp.Header.Get("x-request-id")),
 		}
 		writeOpenAIImagesUpstreamErrorResponse(c, upErr)
 		return nil, upErr
@@ -998,11 +983,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 			Detail:             upstreamDetail,
 		})
 		upErr := &OpenAIImagesUpstreamError{
-			StatusCode:              http.StatusInternalServerError,
-			ErrorType:               "upstream_error",
-			Message:                 "Upstream gateway error",
-			UpstreamRequestID:       strings.TrimSpace(resp.Header.Get("x-request-id")),
-			MediaOutcomeKnownFailed: IsDefinitiveMediaGenerationFailure(resp.StatusCode, body),
+			StatusCode:        http.StatusInternalServerError,
+			ErrorType:         "upstream_error",
+			Message:           "Upstream gateway error",
+			UpstreamRequestID: strings.TrimSpace(resp.Header.Get("x-request-id")),
 		}
 		writeOpenAIImagesUpstreamErrorResponse(c, upErr)
 		return nil, upErr
@@ -1029,7 +1013,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 		shouldDisable,
 		false,
 	)
-	failoverErr.MediaOutcomeKnownFailed = IsDefinitiveMediaGenerationFailure(resp.StatusCode, body)
 	shouldFailover := shouldDisable || (account.IsOpenAIOAuthLike() && resp.StatusCode == http.StatusTooManyRequests && failoverErr.RetryableOnSameAccount)
 	kind := "http_error"
 	if shouldFailover {
@@ -1401,15 +1384,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 			}
 			return OpenAIUsage{}, 0, nil, upstreamErr
 		}
-		// 软失败兜底：上游无图。先区分两种情形（实测真因，见下）：
-		//
-		// (A) 内容审核拒绝：模型未出图，但输出了文字拒绝（response.completed 里带
-		//     output_text / message，内容如“被安全系统判定为不适合生成”）。这是用户
-		//     prompt 触发 OpenAI 内容策略，模型主动拒绝改用文字回应。**换账号/重试均无效**
-		//     （内容层拦截，与账号/承载模型无关），应把拒绝理由作为 400 透传给客户端，
-		//     避免无谓地重试 + 消耗其它账号配额，且让客户端拿到可读的拒绝原因。
-		// (B) 真空响应：既无图也无任何文字输出（罕见，如偶发路由到 gpt-5.x-mini、
-		//     image_gen 工具未执行）。这是上游的概率性失败，此时才按可重试处理。
 		if textFallbackErr := openAIImagesTextFallbackError(body); textFallbackErr != nil {
 			setOpsUpstreamError(c, textFallbackErr.clientStatusCode(), textFallbackErr.clientMessage(), summarizeOpenAIImagesNoOutputBody(body))
 			if !IsOpenAIImagesRetryableUpstreamError(textFallbackErr) {
@@ -1417,15 +1391,17 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthNonStreamingResponse(
 			}
 			return OpenAIUsage{}, 0, nil, textFallbackErr
 		}
+		// 真空响应：既无图也无文字输出。它保持短暂可重试语义，优先同账号重试。
 		// (B) 真空响应：记录上游诊断摘要到 ops（last_event/status/model/body 片段）便于
-		// 排查，并返回 UpstreamFailoverError。该请求已可能被上游接受并计费，
-		// handler 必须禁止自动重放；RetryableOnSameAccount 仅保留为旧协议诊断字段。
+		// 排查，并返回 UpstreamFailoverError 触发重试。因实测为「同账号概率性失败」，优先
+		// RetryableOnSameAccount 同账号快速重试（默认 3 次，大概率某次正常出图），用尽后
+		// 由 handler 自然换账号 failover（switchCount 上限保护），既提高成功率又不无谓
+		// 消耗其它账号配额。
 		setOpsUpstreamError(c, http.StatusBadGateway, "upstream did not return image output", summarizeOpenAIImagesNoOutputBody(body))
 		return OpenAIUsage{}, 0, nil, &UpstreamFailoverError{
-			StatusCode:              http.StatusBadGateway,
-			ResponseBody:            body,
-			RetryableOnSameAccount:  true,
-			MediaOutcomeKnownFailed: true,
+			StatusCode:             http.StatusBadGateway,
+			ResponseBody:           body,
+			RetryableOnSameAccount: true,
 		}
 	}
 	if strings.TrimSpace(firstMeta.Model) == "" {
@@ -1468,7 +1444,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 	usage := OpenAIUsage{}
 	imageCount := 0
 	var imageOutputSizes []string
-	firstTokenMs := openAIFirstTokenAccepted(c)
+	var firstTokenMs *int
 	emitted := make(map[string]struct{})
 	pendingResults := make([]openAIResponsesImageResult, 0, 1)
 	pendingSeen := make(map[string]struct{})
@@ -1591,9 +1567,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 					processDataDone = true
 					return
 				}
-				outputErr := MarkDefinitiveMediaGenerationFailure(fmt.Errorf("upstream did not return image output"))
-				// 软失败：response.completed 事件里没有图片。记录上游诊断摘要到 ops，
-				// 与非流式路径保持一致，避免上游响应信息丢失。
+				outputErr := fmt.Errorf("upstream did not return image output")
 				setOpsUpstreamError(c, http.StatusBadGateway, "upstream did not return image output", summarizeOpenAIImagesNoOutputBody(dataBytes))
 				s.tryWriteOpenAIImagesStreamEvent(c, flusher, &clientDisconnected, &lastDownstreamWriteAt, "error", buildOpenAIImagesStreamErrorBody(outputErr.Error()))
 				processDataErr = outputErr
@@ -1898,7 +1872,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	var responsesBody []byte
 	var targetURL string
 	if direct {
-		responsesBody, targetURL, err = buildOpenAIImagesOAuthPayload(parsed, upstreamModel)
+		responsesBody, targetURL, err = buildOpenAIImagesOAuthPayloadForContext(ctx, parsed, upstreamModel)
 	} else {
 		responsesBody, err = buildOpenAIImagesResponsesRequest(parsed, upstreamModel)
 		targetURL = chatgptCodexURL
@@ -1954,7 +1928,12 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
-		if direct && !requiresCodexDirectImages(upstreamModel) && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed) {
+		endpointUnavailable := resp.StatusCode == http.StatusMethodNotAllowed ||
+			(resp.StatusCode == http.StatusNotFound && !isOpenAICompatibleModelNotFoundBody(respBody))
+		if direct && parsed.IsEdits() && !isOpenAIImagesForceUnifiedGenerations(ctx) && endpointUnavailable {
+			return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceUnifiedGenerations(ctx), c, account, parsed, channelMappedModel)
+		}
+		if direct && !requiresCodexDirectImages(upstreamModel) && endpointUnavailable {
 			return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceResponses(ctx), c, account, parsed, channelMappedModel)
 		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
@@ -1984,7 +1963,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 				Message:            upstreamMsg,
 			})
 			shouldDisable := s.handleFailoverSideEffects(upstreamCtx, resp, account, respBody, upstreamModel)
-			failoverErr := s.newOpenAIAccountFailoverError(
+			return nil, s.newOpenAIAccountFailoverError(
 				account,
 				resp.StatusCode,
 				resp.Header,
@@ -1993,8 +1972,6 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 				shouldDisable,
 				!shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
 			)
-			failoverErr.MediaOutcomeKnownFailed = IsDefinitiveMediaGenerationFailure(resp.StatusCode, respBody)
-			return nil, failoverErr
 		}
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}
@@ -2011,7 +1988,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	writerSizeBeforeResponse := OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c)
 	if parsed.Stream {
 		if direct {
-			usage, imageCount, imageOutputSizes, firstTokenMs, err = s.handleOpenAIImagesStreamingResponse(upstreamCtx, resp, c, startTime, parsed)
+			usage, imageCount, imageOutputSizes, firstTokenMs, err = s.handleOpenAIImagesStreamingResponse(resp, c, startTime, parsed)
 		} else {
 			usage, imageCount, imageOutputSizes, firstTokenMs, err = s.handleOpenAIImagesOAuthStreamingResponse(resp, c, startTime, parsed.ResponseFormat, openAIImagesStreamPrefix(parsed), upstreamModel)
 		}
@@ -2175,7 +2152,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 		}
 		responseBody := []byte(fmt.Sprintf(`{"error":{"type":"upstream_error","code":%q,"message":%q}}`, code, message))
 		shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, headers, responseBody, requestedModel)
-		failoverErr := s.newOpenAIAccountFailoverError(
+		return s.newOpenAIAccountFailoverError(
 			account,
 			statusCode,
 			headers,
@@ -2184,8 +2161,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 			shouldDisable,
 			!shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(statusCode),
 		)
-		failoverErr.MediaOutcomeKnownFailed = IsDefinitiveMediaGenerationFailure(statusCode, responseBody)
-		return failoverErr
 	}
 	var upstreamErr *OpenAIImagesUpstreamError
 	if !errors.As(err, &upstreamErr) {
@@ -2228,10 +2203,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 		Message:            upstreamErr.clientMessage(),
 	})
 
-	if !retryable || responseWritten {
-		return err
-	}
-
 	responseBody := openAIImagesUpstreamErrorResponseBody(upstreamErr)
 	if upstreamErr.Code == "image_generation_unavailable" {
 		if shouldCoolOpenAIImagesToolForError(upstreamErr) {
@@ -2240,7 +2211,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 		if responseWritten {
 			return err
 		}
-		failoverErr := s.newOpenAIAccountFailoverError(
+		return s.newOpenAIAccountFailoverError(
 			account,
 			upstreamErr.StatusCode,
 			headers,
@@ -2249,11 +2220,12 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 			false,
 			false,
 		)
-		failoverErr.MediaOutcomeKnownFailed = upstreamErr.MediaOutcomeKnownFailed
-		return failoverErr
+	}
+	if !retryable || responseWritten {
+		return err
 	}
 	shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, upstreamErr.StatusCode, headers, responseBody, requestedModel)
-	failoverErr := s.newOpenAIAccountFailoverError(
+	return s.newOpenAIAccountFailoverError(
 		account,
 		upstreamErr.StatusCode,
 		headers,
@@ -2262,7 +2234,4 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 		shouldDisable,
 		!shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(upstreamErr.StatusCode),
 	)
-	failoverErr.MediaOutcomeKnownFailed = upstreamErr.MediaOutcomeKnownFailed ||
-		IsDefinitiveMediaGenerationFailure(upstreamErr.StatusCode, responseBody)
-	return failoverErr
 }

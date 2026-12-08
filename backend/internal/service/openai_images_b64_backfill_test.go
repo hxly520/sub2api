@@ -300,7 +300,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyBackfillsB64JSONFromURL(t *test
 	c.Request = req
 	c.Set("api_key", &APIKey{ID: 42})
 
-	svc := &OpenAIGatewayService{cfg: b64BackfillEdgeConfig()}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
 	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
 	require.NoError(t, err)
 
@@ -313,7 +313,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyBackfillsB64JSONFromURL(t *test
 					"X-Request-Id": []string{"req_img_url"},
 				},
 				Body: io.NopCloser(strings.NewReader(
-					`{"created":1710000000,"data":[{"url":"https://1.1.1.1/cat.png","revised_prompt":"a cat"}],"usage":{"input_tokens":10,"output_tokens":20}}`,
+					`{"created":1710000000,"data":[{"url":"https://cdn.example.com/cat.png","revised_prompt":"a cat"}],"usage":{"input_tokens":10,"output_tokens":20}}`,
 				)),
 			},
 			b64BackfillImageResponse(http.StatusOK, "image/png", b64BackfillPNGBytes),
@@ -331,13 +331,13 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyBackfillsB64JSONFromURL(t *test
 	require.Equal(t, http.MethodPost, upstream.requests[0].Method)
 	require.Equal(t, "https://relay.example.com/v1/images/generations", upstream.requests[0].URL.String())
 	require.Equal(t, http.MethodGet, upstream.requests[1].Method)
-	require.Equal(t, "https://1.1.1.1/cat.png", upstream.requests[1].URL.String())
+	require.Equal(t, "https://cdn.example.com/cat.png", upstream.requests[1].URL.String())
 	require.True(t, HTTPUpstreamPublicHostsOnly(upstream.requests[1].Context()))
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	wantB64 := base64.StdEncoding.EncodeToString(b64BackfillPNGBytes)
 	require.Equal(t, wantB64, gjson.Get(rec.Body.String(), "data.0.b64_json").String())
-	require.True(t, strings.HasPrefix(gjson.Get(rec.Body.String(), "data.0.url").String(), "https://video.52token.example/v1/image-content/"))
+	require.Equal(t, "https://cdn.example.com/cat.png", gjson.Get(rec.Body.String(), "data.0.url").String())
 	require.Equal(t, "a cat", gjson.Get(rec.Body.String(), "data.0.revised_prompt").String())
 	require.Equal(t, int64(1710000000), gjson.Get(rec.Body.String(), "created").Int())
 }
@@ -353,11 +353,11 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyLeavesURLOnlyResponseWhenDisabl
 	c.Request = req
 	c.Set("api_key", &APIKey{ID: 42})
 
-	svc := &OpenAIGatewayService{cfg: b64BackfillEdgeConfig()}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
 	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
 	require.NoError(t, err)
 
-	upstreamBody := `{"created":1710000000,"data":[{"url":"https://1.1.1.1/cat.png"}]}`
+	upstreamBody := `{"created":1710000000,"data":[{"url":"https://cdn.example.com/cat.png"}]}`
 	upstream := &httpUpstreamRecorder{
 		responses: []*http.Response{
 			{
@@ -377,11 +377,5 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyLeavesURLOnlyResponseWhenDisabl
 
 	require.Len(t, upstream.requests, 1)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.True(t, strings.HasPrefix(gjson.Get(rec.Body.String(), "data.0.url").String(), "https://video.52token.example/v1/image-content/"))
-}
-
-func b64BackfillEdgeConfig() *config.Config {
-	return &config.Config{Gateway: config.GatewayConfig{VideoProxy: config.VideoProxyConfig{
-		Mode: config.VideoProxyModeEdge, EdgeBaseURL: "https://video.52token.example", EncryptionKey: strings.Repeat("33", 32), TokenTTLSeconds: 3600,
-	}}}
+	require.Equal(t, upstreamBody, rec.Body.String())
 }

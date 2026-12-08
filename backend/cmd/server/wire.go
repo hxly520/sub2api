@@ -124,7 +124,6 @@ func provideCleanup(
 	scheduledTestRunner *service.ScheduledTestRunnerService,
 	backupSvc *service.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
-	mediaBalanceHoldReconciliation *service.MediaBalanceHoldReconciliationService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,
 	quotaFlusher *service.UserPlatformQuotaUsageFlusher,
@@ -380,12 +379,6 @@ func provideCleanup(
 			{"PaymentOrderExpiryService", func() error {
 				if paymentOrderExpiry != nil {
 					paymentOrderExpiry.Stop()
-				}
-				return nil
-			}},
-			{"MediaBalanceHoldReconciliationService", func() error {
-				if mediaBalanceHoldReconciliation != nil {
-					mediaBalanceHoldReconciliation.Stop()
 				}
 				return nil
 			}},
