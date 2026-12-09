@@ -118,44 +118,6 @@ func (c *UsageBillingLaneCombiner) ReleaseBatchImageBalance(ctx context.Context,
 	return c.repo.ReleaseBatchImageBalance(ctx, cmd)
 }
 
-// Private media holds and reconciliation are optional SQL repository contracts.
-// Keep them reachable underneath the official billing lane without batching
-// their independent transactions.
-func (c *UsageBillingLaneCombiner) ReserveMediaBalance(ctx context.Context, cmd *MediaBalanceHoldCommand) (*MediaBalanceHoldResult, error) {
-	if repo, ok := c.repo.(MediaBalanceHoldRepository); ok {
-		return repo.ReserveMediaBalance(ctx, cmd)
-	}
-	return nil, ErrMediaBalanceHoldUnavailable
-}
-
-func (c *UsageBillingLaneCombiner) MarkMediaBalanceDispatched(ctx context.Context, cmd *MediaBalanceHoldCommand) (*MediaBalanceHoldResult, error) {
-	if repo, ok := c.repo.(MediaBalanceHoldRepository); ok {
-		return repo.MarkMediaBalanceDispatched(ctx, cmd)
-	}
-	return nil, ErrMediaBalanceHoldUnavailable
-}
-
-func (c *UsageBillingLaneCombiner) MarkMediaBalanceForCapture(ctx context.Context, cmd *MediaBalanceHoldCommand, actualCost float64) (*MediaBalanceHoldResult, error) {
-	if repo, ok := c.repo.(MediaBalanceHoldRepository); ok {
-		return repo.MarkMediaBalanceForCapture(ctx, cmd, actualCost)
-	}
-	return nil, ErrMediaBalanceHoldUnavailable
-}
-
-func (c *UsageBillingLaneCombiner) ReleaseMediaBalance(ctx context.Context, cmd *MediaBalanceHoldCommand) (*MediaBalanceHoldResult, error) {
-	if repo, ok := c.repo.(MediaBalanceHoldRepository); ok {
-		return repo.ReleaseMediaBalance(ctx, cmd)
-	}
-	return nil, ErrMediaBalanceHoldUnavailable
-}
-
-func (c *UsageBillingLaneCombiner) ReconcileExpiredMediaBalanceHolds(ctx context.Context, after *MediaBalanceHoldReconciliationCursor, limit int) (*MediaBalanceHoldReconciliationResult, error) {
-	if repo, ok := c.repo.(MediaBalanceHoldReconciliationRepository); ok {
-		return repo.ReconcileExpiredMediaBalanceHolds(ctx, after, limit)
-	}
-	return nil, ErrMediaBalanceHoldUnavailable
-}
-
 // Stop 拒收新命令（之后的 Apply 直接调用底层仓储），并等待所有通道结算完已排队的命令。可重复调用。
 func (c *UsageBillingLaneCombiner) Stop() {
 	if c == nil {
@@ -228,22 +190,13 @@ func (c *UsageBillingLaneCombiner) take(shard *usageBillingLaneShard, userID int
 		delete(shard.lanes, userID)
 		return nil
 	}
-	size := min(n, c.maxBatch)
-	// Preserve arrival order while keeping hold captures out of bulk SQL. Hold
-	// settlement and its dedup/quotas must still share the original transaction.
-	for i, req := range lane.pending[:size] {
-		if req.cmd.MediaBalanceHoldRequestID != "" {
-			size = max(i, 1)
-			break
-		}
-	}
-	if size == n {
+	if n <= c.maxBatch {
 		batch := lane.pending
 		lane.pending = nil
 		return batch
 	}
-	batch := lane.pending[:size:size]
-	lane.pending = append([]*usageBillingLaneRequest(nil), lane.pending[size:]...)
+	batch := lane.pending[:c.maxBatch:c.maxBatch]
+	lane.pending = append([]*usageBillingLaneRequest(nil), lane.pending[c.maxBatch:]...)
 	return batch
 }
 

@@ -64,15 +64,6 @@ func (e GrokMediaEndpoint) IsGenerationRequest() bool {
 	}
 }
 
-func (e GrokMediaEndpoint) IsVideoGenerationRequest() bool {
-	switch e {
-	case GrokMediaEndpointVideosGenerations, GrokMediaEndpointVideosEdits, GrokMediaEndpointVideosExtensions:
-		return true
-	default:
-		return false
-	}
-}
-
 type GrokMediaRequestInfo struct {
 	Model           string
 	Prompt          string
@@ -404,9 +395,7 @@ type GrokVideoPendingBilling struct {
 	// duration_ms for deferred billing is measured from this instant until the
 	// first official done+video.url observation (status poll or content download),
 	// not the latency of that single discovery request alone.
-	CreatedAt            string                          `json:"created_at,omitempty"`
-	MediaPricingSnapshot *MediaGenerationPricingSnapshot `json:"media_pricing_snapshot,omitempty"`
-	MediaBalanceHold     *MediaBalanceHoldCommand        `json:"media_balance_hold,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
 }
 
 // GrokVideoPendingCreatedAtNow formats a create-accept timestamp for pending billing.
@@ -742,7 +731,7 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		upstreamReq.Header.Set("Content-Type", contentType)
 	}
 	// 账号级请求头覆写最后应用，配置值优先于内置默认头。
-	account.ApplyHeaderOverrides(upstreamReq.Header)
+	account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -771,10 +760,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		if countOpenAIResponseImageOutputsFromJSONBytes(respBody) <= 0 {
 			setOpsUpstreamError(c, http.StatusBadGateway, "xAI upstream returned no image output", truncateString(string(respBody), 512))
 			return nil, &UpstreamFailoverError{
-				StatusCode:              http.StatusBadGateway,
-				MediaOutcomeKnownFailed: true,
-				ResponseBody:            respBody,
-				ResponseHeaders:         resp.Header.Clone(),
+				StatusCode:      http.StatusBadGateway,
+				ResponseBody:    respBody,
+				ResponseHeaders: resp.Header.Clone(),
 			}
 		}
 	}
@@ -847,7 +835,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 	if account.IsGrokOAuth() && isGrokCLIProxyTarget(statusURL) {
 		applyGrokCLIHeaders(statusReq.Header)
 	}
-	account.ApplyHeaderOverrides(statusReq.Header)
+	account.ApplyHeaderOverrides(statusReq.Context(), statusReq.Header)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -910,7 +898,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		if account.IsGrokOAuth() && isGrokCLIProxyTarget(contentURL) {
 			applyGrokCLIHeaders(contentReq.Header)
 		}
-		account.ApplyHeaderOverrides(contentReq.Header)
+		account.ApplyHeaderOverrides(contentReq.Context(), contentReq.Header)
 	}
 
 	contentResp, err := s.httpUpstream.Do(contentReq, proxyURL, account.ID, account.Concurrency)
@@ -1316,7 +1304,7 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 		})
 		MarkResponseCommitted(c)
 		writeGrokMediaErrorResponse(c, http.StatusForbidden, "invalid_request_error", clientMsg, grokUpstreamErrorCode(body))
-		return nil, MarkDefinitiveMediaGenerationFailure(fmt.Errorf("grok content policy rejection: %s", clientMsg))
+		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
 	if status, errType, errMsg, matched := applyErrorPassthroughRuleWithMessage(
@@ -1331,11 +1319,7 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 	); matched {
 		MarkResponseCommitted(c)
 		writeGrokMediaErrorResponse(c, status, errType, errMsg, "")
-		responseErr := fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
-		if IsDefinitiveMediaGenerationFailure(resp.StatusCode, body) {
-			responseErr = MarkDefinitiveMediaGenerationFailure(responseErr)
-		}
-		return nil, responseErr
+		return nil, fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
 	if !account.ShouldHandleErrorCode(resp.StatusCode) {
@@ -1353,11 +1337,7 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 		})
 		MarkResponseCommitted(c)
 		writeGrokMediaErrorResponse(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error", "")
-		responseErr := fmt.Errorf("upstream error: %d (not in custom error codes) message=%s", resp.StatusCode, upstreamMsg)
-		if IsDefinitiveMediaGenerationFailure(resp.StatusCode, body) {
-			responseErr = MarkDefinitiveMediaGenerationFailure(responseErr)
-		}
-		return nil, responseErr
+		return nil, fmt.Errorf("upstream error: %d (not in custom error codes) message=%s", resp.StatusCode, upstreamMsg)
 	}
 
 	kind := "http_error"
@@ -1380,7 +1360,6 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 		retryable, retryDelay, retryDeadline, retryMax := grokSameAccountRetryMetadata(account, resp.StatusCode, body)
 		return nil, &UpstreamFailoverError{
 			StatusCode:               resp.StatusCode,
-			MediaOutcomeKnownFailed:  IsDefinitiveMediaGenerationFailure(resp.StatusCode, body),
 			ResponseBody:             body,
 			ResponseHeaders:          resp.Header.Clone(),
 			RetryableOnSameAccount:   retryable,
@@ -1393,11 +1372,7 @@ func (s *OpenAIGatewayService) handleGrokMediaErrorResponse(
 
 	MarkResponseCommitted(c)
 	writeGrokMediaErrorResponse(c, resp.StatusCode, grokMediaErrorType(resp.StatusCode), upstreamMsg, grokUpstreamErrorCode(body))
-	responseErr := fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
-	if IsDefinitiveMediaGenerationFailure(resp.StatusCode, body) {
-		responseErr = MarkDefinitiveMediaGenerationFailure(responseErr)
-	}
-	return nil, responseErr
+	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }
 
 func grokMediaErrorType(statusCode int) string {
@@ -1419,9 +1394,9 @@ func writeGrokMediaErrorResponse(c *gin.Context, statusCode int, errType, messag
 	}
 	payload := gin.H{
 		"type":    strings.TrimSpace(errType),
-		"message": sanitizeClientUpstreamErrorMessage(strings.TrimSpace(message)),
+		"message": sanitizeUpstreamErrorMessage(strings.TrimSpace(message)),
 	}
-	if code = sanitizeClientUpstreamErrorMessage(strings.TrimSpace(code)); code != "" {
+	if code = sanitizeUpstreamErrorMessage(strings.TrimSpace(code)); code != "" {
 		payload["code"] = code
 	}
 	c.JSON(statusCode, gin.H{"error": payload})

@@ -138,20 +138,6 @@ func TestUsageBillingApplyBatch_RetirementBarrierRunsBeforeDedupAndOwnerBalance(
 	}
 }
 
-func TestUsageBillingApplyBatch_RejectsMediaHoldBeforeAnyTransaction(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
-	res, err := (&usageBillingRepository{db: db}).ApplyBatch(context.Background(), []*service.UsageBillingCommand{
-		{RequestID: "ordinary", APIKeyID: 7, UserID: 42, BalanceCost: 1},
-		{RequestID: "media", APIKeyID: 7, UserID: 42, MediaBalanceHoldRequestID: " hold ", MediaBalanceHoldActualCost: 2},
-	})
-	require.Nil(t, res)
-	require.ErrorIs(t, err, errUsageBillingBatchMediaHold)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
 func TestBatchImageBalance_RetiredKeyCannotReachOwnerFunds(t *testing.T) {
 	for _, action := range []string{"reserve", "capture", "release"} {
 		t.Run(action, func(t *testing.T) {

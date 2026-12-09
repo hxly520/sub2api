@@ -1,8 +1,10 @@
 # 私有二开维护与官方升级指南
 
+> **2026-12-08 已确认变更**：v0.2.28候选将所有私有生图/视频适配回官方，停用非官方OpenAI通用视频链路，工作台图片适配官方同步接口。私有冻结/核销及video代理不再接新请求，历史迁移/表/账本保留只审计；官方batch冻结不可删除。此决定覆盖下文历史媒体保留契约。积分、TTFT、48KiB保护、可盈支付、首页帮助继续保留，提链继续退役。详见 `UPGRADE_PLAN_V0_2_28_CN.md`、`RELEASE_V0_2_28_52T_1_CN.md`。
+
 本文档是本私有分支的维护入口。它记录官方 Sub2API 之外的兼容扩展、代码入口、不可破坏约束和升级流程，供后续维护者在合并官方新版本时使用。
 
-> **本轮升级（2026-11-21）**：官方 `v0.2.24` → 私有 `v0.2.24-52t.1`。提链与额度卡继续移除，只留历史资金与迁移审计；积分、媒体/视频、TTFT、Codex 响应头保护、KeyingPay V2、首页与帮助均保留。官方网关、计费、缓存、重试和调度优先。测试、发布、镜像和生产只读证据以[升级交接](RELEASE_V0_2_24_52T_1_CN.md)为准。
+> **历史升级记录（2026-11-21；已被 v0.2.28 决策取代）**：官方 `v0.2.24` → 私有 `v0.2.24-52t.1`。当时提链与额度卡已移除，媒体/视频扩展仍存在。其测试、发布和生产只读记录见[历史交接](RELEASE_V0_2_24_52T_1_CN.md)，不作为当前媒体契约或当前候选状态。
 
 > **历史发布与生产边界（2026-10-24）**：`v0.2.18-52t.1` 已发布并仅缓存服务器；提链/额度卡已从该发布源码移除，但当时生产仍 `0.2.15-52t.1`，没有因发布或缓存而停用旧入口，尚未完成新版本生产业务验收。历史接口、配置、账本和回滚步骤仅留审计，不作为恢复旧产品的指令；`194_link_cards.sql` 原文件/checksum/历史保留，runner 精确跳过，历史 Key 和非用户资金媒体冻结不得回落普通余额。
 
@@ -12,7 +14,7 @@
 - 最终 PR HEAD `1f2b4158bc3c7874b860d47f4cc18ccf3d10b400` 的 [CI 40056021267](https://github.com/hxly520/sub2api/actions/runs/40056021267) 与 [安全扫描 40056021225](https://github.com/hxly520/sub2api/actions/runs/40056021225) 全通过；精确 Tag [Release 40056966532](https://github.com/hxly520/sub2api/actions/runs/40056966532) 18/18 jobs 成功，包含同 Tag 质量/安全与隔离 PostgreSQL 回归。实际 GoReleaser `v2.19.0`，`SIMPLE_RELEASE=false`、`DRY_RUN=false`；五平台归档、checksums 与双架构 GHCR 已回读核验。linux/amd64 归档完整下载校验通过，其余四项 API digest 与 checksums 一致，未宣称全部完整下载。
 - 镜像 `ghcr.io/hxly520/sub2api:0.2.18-52t.1`，index `sha256:5a3abb7da355d5e9df8bf203aca79e84c53e5d6215720034580f01160bc262fc`，amd64 image/config ID `sha256:349f72bd5cf69d4f139412ac95cdc662fd7cb93cc52d571bf428800bee402101`。北京时间 **2026-10-24 11:30:30–11:31:06**（UTC `03:30:30–03:31:06Z`）服务器仅 pull 缓存，并通过无网络、只读、无挂载、覆盖 entrypoint 的 `-version` / `pg_dump --version` 冒烟；五生产容器的 ID、镜像、启动时间、健康状态、重启数严格不变。
 - 生产仍运行 `ghcr.io/hxly520/sub2api:0.2.15-52t.1`、healthy、restart `0`；积分既有 restart `1` 未变，工作台没有 healthcheck，不误写为 healthy。没有执行 Compose、生产迁移或重启，未修改 PostgreSQL、Redis、Nginx、其他容器或宿主首页/帮助静态资产。镜像缓存不等于生产切换，人工切换及新版本生产业务验收仍待维护者执行。
-- 本发布移除 Sub2API 提链及独立额度卡中心运行时；`194_link_cards.sql` 原文件/checksum、迁移历史和账本仅审计保留，runner 精确跳过，旧 Key/非用户资金媒体冻结失败关闭，不扣退创建者普通余额。生产旧开关未修改，不能把源码移除写成生产已停用。保留积分/签到、既有媒体/视频冻结释放核销、统一媒体接口、TTFT、Codex 48 KiB 头部保护、可盈支付、首页与帮助契约；Seedance 维持官方后扣费。
+- **以下是 v0.2.18 历史发布记录**：当时移除了提链/额度卡并保留既有媒体冻结/核销。媒体部分已被 2026-12-08 的 v0.2.28 决策取代；本段仅供追溯，不代表当前行为。积分/签到、TTFT、Codex 48 KiB 头部保护、可盈支付、首页与帮助仍是当前保留项。
 - 用户确认分组生图开关 true/false 均保留。官方 `246_enable_gemini_image_generation_groups.sql` 文件/checksum 不改，runner 仅对精确文件名及已审查 hash 不执行开启 SQL，首次同事务记录原身份，未知 hash 失败关闭；最终提交及同 Tag PostgreSQL 回归通过。生产尚未执行新迁移。详细证据与人工切换边界见 [v0.2.18 发布交接](RELEASE_V0_2_18_52T_1_CN.md)。
 
 
@@ -138,7 +140,7 @@
 | --- | --- | --- |
 | 协议兼容层 | 兼容 OpenAI、Anthropic、Gemini、国内 OpenAI-compatible 实现和第三方客户端 | 不按 User-Agent 或检测器名称伪造能力；工具调用、usage、SSE 和终止事件必须来自真实协议转换 |
 | 调度与缓存层 | 提高会话缓存亲和、账号选择质量和首响应体验 | 分组和账号能力约束优先；失败切换不能产生额外计费请求；TTFT 不得伪造 |
-| 媒体任务层 | 图片/视频创建、轮询、恢复、计费和下载代理 | 创建最多一次；查询可重复；成功只扣一次，失败/取消/过期不扣费；公开响应只使用平台任务 ID 和代理 URL |
+| 媒体层 | 当前候选的图片/视频路由、任务与计费 | 按官方 `v0.2.28` 行为；不启用私有余额冻结/核销、provider-native 图片任务或签名媒体代理。工作台使用官方同步图片接口；非官方 OpenAI 通用视频禁用。旧私有规则仅作审计 |
 | 产品扩展层 | 可用渠道、Q 群入口、独立积分与签到服务（提链/额度卡仅留审计） | 不改变官方核心数据语义；后台配置为准；敏感配置不进入公开 API 和仓库 |
 
 ## 3. 二开功能清单与代码入口
@@ -151,7 +153,7 @@
 | 提示词归属 | OpenAI APIKey 账号可显式开启 `extra.openai_upstream_relay`。开启后不再由平台重复注入默认 Codex 基础提示词；客户端显式 `instructions` 原样保留，上游内部提示词由上游负责。默认关闭，维持官方兼容行为 | `backend/internal/service/account.go`、`openai_gateway_forward.go`、账号创建/编辑前端 | `account_openai_passthrough_test.go`、`openai_gateway_service_hotpath_test.go`、账号前端测试 |
 | Chat/Responses/Anthropic 工具流 | 保留 function/custom/freeform 工具、工具顺序归一、call id、thinking 和 terminal 事件 | `backend/internal/pkg/apicompat/`、`backend/internal/service/openai_gateway_*` | `chatcompletions_responses_bridge_*`、`openai_gateway_*_test.go` |
 | 跨协议流终态与断流保护 | Responses、原生 Chat、Anthropic 转 Chat、Gemini 转 Chat/Messages、Responses WS v2 和 WS-to-HTTP bridge 只有收到各自正式成功终态才可成功；EOF、读取错误、上游 SSE/WebSocket error 和缺终态不能静默返回成功 | `backend/internal/service/openai_gateway_response_handling.go`、`openai_gateway_chat_completions*.go`、`gateway_forward_as_chat_completions.go`、`gemini_*_compat_service.go`、`openai_ws_http_bridge.go`、`openai_ws_v2/` 及对应 handler | `openai_gateway_chat_completions*_test.go`、`gateway_forward_as_chat_completions_test.go`、`gemini_*_compat_service_test.go`、`openai_ws_*_test.go` |
-| 官方网关/计费/重试基线 | OpenAI Responses、Chat、Anthropic、Gemini、WS 转发、usage 结算和账号故障切换优先沿用当前官方候选 `v0.2.24` 入口；私有广泛请求重放与首响应故障切换旁路不再覆盖官方语义 | `backend/internal/handler/openai_gateway_handler.go`、`openai_chat_completions.go`、`backend/internal/service/openai_gateway_forward.go`、`openai_gateway_response_handling.go` | Responses/Chat/WS、计费和 failover 定向回归；当前候选本地门禁按本轮升级交接记录，远端 CI 和生产切换不得预写完成 |
+| 官方网关/计费/重试基线 | OpenAI Responses、Chat、Anthropic、Gemini、WS 转发、usage 结算、账号故障切换及媒体语义优先沿用官方候选 `v0.2.28`；私有广泛请求重放与首响应故障切换旁路不覆盖官方语义 | `backend/internal/handler/openai_gateway_handler.go`、`openai_chat_completions.go`、`backend/internal/service/openai_gateway_forward.go`、`openai_gateway_response_handling.go` | Responses/Chat/WS、官方媒体准入/计费和 failover 定向回归；当前候选门禁以本轮升级交接为准，不预写远端 CI 或生产切换完成 |
 | Codex turn-state 头部保护 | `x-codex-turn-state` 经过 trim 和单值 `48 KiB` 上限校验；空值或超限值被丢弃。Nginx API 示例使用 `128k` 响应头缓冲，避免合法上限被边缘层截断 | `backend/internal/service/openai_codex_turn_state.go`、`deploy/nginx/api.52token.org.conf.example`、`deploy/EDGE_SECURITY.md` | `openai_codex_turn_state_test.go`、Nginx 配置静态检查 |
 | OpenAI-compatible 账号 | 支持精确 Chat Completions URL、Responses/Chat 模式和可配置认证头 | `backend/internal/service/openai_compatible_auth.go`、账号配置与各 OpenAI 转发服务 | 账号探测、模型同步、Chat/Responses/Embeddings/Images 回归 |
 | Codex 模型清单 | 带 `client_version` 的请求优先使用同组 OAuth/Setup Token 获取 ChatGPT manifest；APIKey 账号按官方代理路径获取并复用缓存、ETag 与 singleflight。APIKey-only 分组全部失败时返回合法空远程清单，由 Codex 合并内置目录；OAuth 凭据损坏仍报错 | `backend/internal/service/openai_codex_models_service.go`、`handler/openai_codex_models_handler.go` | `openai_codex_models_service_test.go`、`openai_codex_models_handler_test.go`、`gateway_codex_models_test.go` |
@@ -178,9 +180,9 @@
 新会话直接按智能调度综合分选择，已有会话绑定只承担缓存亲和，并在上述充分 TTFT
 证据成立时原子迁移到更快账号。未来官方升级不得把粘性加权默认打开。
 
-不得将“还没收到首字”视为“请求没有被上游接受”。文本请求的错误切换策略必须区分确定拒绝与状态不明；媒体创建一律使用更保守的边界。高级调度开关关闭时，新会话回到官方兼容选择流程；独立的 `sticky_escape_enabled` 只允许上述有充分成功样本且可原子改绑的性能迁移，关闭该配置即可恢复硬粘性。
+不得将“还没收到首字”视为“请求没有被上游接受”。文本请求的错误切换策略必须区分确定拒绝与状态不明；媒体请求遵循官方 `v0.2.28` 的提交、错误和重试语义，不套用退役的私有冻结流程。高级调度开关关闭时，新会话回到官方兼容选择流程；独立的 `sticky_escape_enabled` 只允许上述有充分成功样本且可原子改绑的性能迁移，关闭该配置即可恢复硬粘性。
 
-文本请求采用官方 v0.2.24 的错误分类、首次输出前故障切换条件及请求级预算；不得照搬历史私有精确容量文案重放、固定等待或自定义降权规则。输出已开始或客户端已断开时，不得为改善 TTFT 或掩盖断流另开上游请求。媒体创建仍遵守独立的一次提交约束。
+文本请求采用官方 v0.2.28 的错误分类、首次输出前故障切换条件及请求级预算；不得照搬历史私有精确容量文案重放、固定等待或自定义降权规则。输出已开始或客户端已断开时，不得为改善 TTFT 或掩盖断流另开上游请求。媒体请求采用官方 `v0.2.28` 路由、平台准入、计费和错误行为。
 
 响应成功不能由 HTTP 200、EOF 或通用 framing 哨兵推断，必须满足当前协议的正式成功终态：Responses 为 `response.completed`/`response.done`；原生 Chat 非流式每个 choice 必须有 `finish_reason`，流式必须观察到 `finish_reason` 和 `[DONE]`；Anthropic 转 Chat 必须收到 `message_stop` 或带 `stop_reason` 的 `message_delta`；Gemini 转 Chat/Messages 与 Gemini native 流必须收到 `finishReason`；Responses WS v2 和 WS-to-HTTP bridge 必须收到正式 Responses 成功终态。`response.failed`、`response.incomplete`、`response.cancelled`/`response.canceled`、Anthropic/Gemini/OpenAI SSE `error` 和 WebSocket `error` 都是显式失败，不得改写为成功。
 
@@ -203,7 +205,11 @@ TTFT 起点必须设置在最终选中账号实际发出上游请求之前。系
 - 模型列表必须支持换行/展开/纵向滚动，桌面和移动端都不能依赖整页横向拖动查看完整模型。
 - Q 群链接来自系统公开设置，入口位于 `frontend/src/components/layout/AppHeader.vue`；不得硬编码群号或把管理端未公开设置泄露给未登录用户。
 
-### 3.4 图片生成
+### 3.4 图片接入：现行规则与历史私有实现
+
+**现行候选规则（v0.2.28）**：图片路由、上游请求、usage 计费和错误处理采用官方实现。独立 `infinite-canvas` 工作台仅使用官方同步 `POST /v1/images/generations` 与 `POST /v1/images/edits`；这两种调用不需要对象存储。官方后缀异步图片接口仍由官方实现提供，但默认依赖对象存储配置，本工作台不调用该接口；不得为本次工作台接入新增对象存储依赖。不得把图片结果强制改写到私有 `video.52token.org` 签名代理。
+
+#### 已退役私有图片实现（以下内容仅作历史审计，不是当前代码入口或计费要求）
 
 对外契约详见 [媒体 API 契约](MEDIA_API_CN.md)。主要代码入口：
 
@@ -218,7 +224,7 @@ Cloudflare 橙云兼容分两类：OpenAI Images 同步 JSON 可通过 `gateway.
 
 余额计费用户在调用上游前按创建时渠道价格快照冻结预计费用，原子地从可用余额转入冻结余额；并发创建不能透支。余额不足必须在上游请求前返回 `402`。成功 usage 与冻结结算在同一数据库事务中完成并退还差额；明确 `4xx`、结构化失败/取消和供应商明确失败立即释放，普通 `5xx`、超时、transport error 或无终态响应继续保留冻结等待核销，且不得重放媒体创建。后台核销服务启动后立即执行并每分钟扫描全站到期冻结：只有 `capture_pending` 或成功任务证据才能扣费，其余到期冻结退款；单用户失败不阻塞其他用户，提交后必须失效余额缓存。当前生产把同步 `/v1/images/generations` 未知终态窗口收敛为 30 分钟，异步图片、视频和其他媒体任务继续使用 24 小时。成功媒体最终计算费用高于创建时报价时按原冻结报价封顶，不能二次追扣。订阅分组和 simple mode 保持原有计费行为。
 
-当前代码有四种图片调用模式，升级和排障时不得混为一套：
+旧版私有实现曾记录以下四种图片调用模式；此表只解释历史日志/数据，不代表当前候选启用这些私有路径：
 
 | 模式 | 公开入口 | 状态事实源 | 重启恢复与计费边界 |
 | --- | --- | --- | --- |
@@ -229,7 +235,9 @@ Cloudflare 橙云兼容分两类：OpenAI Images 同步 JSON 可通过 `gateway.
 
 生产 `image` 域名上的画布工作台是独立服务，不属于本仓库，也不是内置 `/batch-image` 页面。其唯一源码来源是 [`hxly520/infinite-canvas`](https://github.com/hxly520/infinite-canvas)；服务器旧 `images` 目录不得再用于构建或页面回退。运行身份、构建版本、API Base 和日志边界见 [生产运维文档](PRODUCTION_OPERATIONS_CN.md)。
 
-### 3.5 视频生成与媒体代理
+### 3.5 已退役私有视频适配与媒体代理（历史审计）
+
+**现行候选规则（v0.2.28）**：视频路由、模型准入、任务和计费遵循官方实现。官方支持的 Grok/Composite 等路径按官方能力开放；用户明确要求停用的非官方 OpenAI 通用视频适配（例如将 MiniMax/Sora/Veo 等模型名映射进通用 OpenAI `/v1/videos` 的私有链路）不得重新启用。图片工作台不通过私有视频下载代理取图。下列旧统一任务/签名代理说明仅供审计历史任务与部署记录。
 
 - 统一公开接口：`POST /v1/videos`（兼容 `POST /v1/videos/generations`）、`GET /v1/videos/{task_id}`、`GET /v1/videos/{task_id}/content`。
 - 官方 `v0.1.153` 新增 `POST /v1/videos/edits` 和 `POST /v1/videos/extensions`。当前只对支持该能力的视频分组开放，仍复用统一任务查询、余额预留、账号粘性、成功一次计费和媒体代理流程。
@@ -335,7 +343,7 @@ DROP FUNCTION IF EXISTS public.points_credit_audit_request_body_compat();
 
 - OpenAI 高级调度、首响应阈值、粘性逃逸和评分权重。
 - 图片流超时、keepalive、图片并发和媒体任务设置。
-- `gateway.video_proxy` 模式、公开地址、令牌时效和加密密钥。
+- 旧版 `gateway.video_proxy` 模式、公开地址、令牌时效和加密密钥属于退役私有媒体代理配置，仅供历史审计；当前候选不生成签名媒体 URL，不为此启用 Worker 或写入这些配置。
 - URL allowlist、CORS、请求体大小和错误切换边界。
 - `points_system` 启用状态、仅服务端保存的 `preview_user_ids`、公开启动 URL、启动/余额 HMAC key ID 与 Base64 secret、票据 TTL 和时钟偏差；积分服务必须通过 `POINTS_EMBED_PARENT_ORIGIN` 与可选 `POINTS_EMBED_PARENT_ORIGINS` 配置全部实际 Sub2API 浏览器父 Origin。每项都必须从对应 `/points` 地址栏提取 `scheme://host[:port]`，且无路径、尾斜杠、凭证、查询、片段和通配符；当前生产为主值 `https://api.52token.org` 加附加值 `https://52token.org`。同一有限列表同时控制 CSP `frame-ancestors`、`img-src` 和 ready/theme `postMessage`，任一实际父站遗漏时，即使 access、launch 和 app HTTP 响应均正常，该父页仍会超时显示未就绪。真实密钥和完整预览白名单只在部署环境保存。
 - 积分服务的同库 `points` schema、最大 8 条写连接、Sub2API `usage_logs` 最多 4 条只读连接、可信 Nginx CIDR、公开 origin、会话密钥和服务间 HMAC keyring；消费数据账号只授予所需列的 `SELECT` 权限。
@@ -389,7 +397,7 @@ DROP FUNCTION IF EXISTS public.points_credit_audit_request_body_compat();
 ### 5.2 合并策略
 
 1. 从当前权威私有 `main` 创建 `codex/upgrade-vX.Y.Z-*` 分支，再合并目标官方 Release tag；不得从官方 tip 新建生产候选后遗漏二开。
-2. 保留当前私有行为和测试；只有官方已提供更合适的同类抽象时，才在同一功能组内重构协议/缓存、调度、媒体、支付、前端产品入口和部署文件。
+2. 保留当前仍有效的私有行为和测试；明确退役的媒体冻结/核销、provider-native 媒体任务、签名代理及非官方 OpenAI 通用视频适配不得复活。官方已提供更合适的同类抽象时，以官方结构为主，在同一功能组内移植必要的积分、TTFT、支付、首页/帮助等契约和测试。
 3. 官方已实现同类功能时，以官方抽象为主，移植私有行为和测试，不保留两套并行实现。
 4. 冲突解决后先运行对应小测试，再进入全量检查；不要一次解决全部冲突后才验证。
 5. 迁移和生成文件发生冲突时，以 schema 和 migration 意图为依据重新生成，不能手工拼接 Ent 生成代码。
@@ -398,7 +406,7 @@ DROP FUNCTION IF EXISTS public.points_credit_audit_request_body_compat();
 
 - `backend/internal/service/openai_gateway_*` 与 `backend/internal/pkg/apicompat/`：工具流、usage、缓存锚点和错误终态。
 - `openai_account_scheduler.go` 与 first-response 文件：调度口径、重试边界、TTFT 记录和并发释放。
-- `openai_images.go`、`openai_videos.go`、媒体任务仓库和 usage：任务幂等、一次计费、失败不扣费、公开 ID 和 URL 脱敏。
+- 官方 `openai_images.go`、`openai_videos.go` 与 usage：审查官方路由、能力准入、任务查询和官方计费；工作台图片同步调用。私有媒体任务仓库/冻结清算与签名 URL 只作历史审计，不纳入当前候选契约；非官方 OpenAI 通用视频适配保持关闭。
 - `server/routes/gateway.go`：路径别名不能绕过鉴权或能力检查。
 - `channel_available.go` 和可用渠道前端：模型来源必须仍为渠道定价。
 - 支付 provider、webhook 和订单生命周期：签名、幂等、金额和状态转换。
@@ -444,8 +452,8 @@ go build ./cmd/server
 | Gemini | native `v1beta`、兼容 Chat/Messages、模型列表、SSE 注释心跳、分块图片聚合、`finishReason`、缺终态、读取错误、部分输出和客户端断开 |
 | WebSocket | Responses WS v2 与 WS-to-HTTP bridge 的正式成功/失败终态、上游 error、终态前 EOF、终态后正常关闭、客户端断开 drain usage 及零重放 |
 | 调度 | 分组隔离、模型/端点/协议画像隔离、近似评分分流、粘性、显著快账号 CAS 迁移、CAS 冲突回退、明确拒绝切号、模糊失败不重放 |
-| 图片 | 同步生成、同步编辑、手动异步、重复查询、失败不扣费、成功一次计费、代理 URL |
-| 视频 | 每个公开模型的创建、查询、内容下载、长轮询恢复、公开 ID、失败不扣费、成功一次计费 |
+| 图片 | 工作台同步生成/编辑接口、结果预览与本地保存；官方计费/错误处理；不依赖对象存储。若验证其他调用方的官方异步接口，则明确确认对象存储配置；不测退役私有冻结/代理 |
+| 视频 | 官方支持的平台与模型准入、官方创建/查询/下载及后扣费行为；验证非官方 OpenAI 通用视频链路未注册/不可用 |
 | 前端 | 可用渠道长模型列表、移动端、Q 群入口、支付 provider 配置 |
 | 积分与签到 | 两位小数比例、真实成功消费、00:05 动态刷新、业务发放时间、快照修订、总/昨日积分阶梯、最低昨日消费金额、固定/百分比奖励、每日次数、三层金额上限、并发签到、刷新与签到按钮恢复、签到未知结果幂等确认、四卡紧凑等高、真实同步状态、8px 面板尺度、reduced-motion、两表每页 10 条独立分页、父主题跨刷新权威、浅/深表格与悬停对比、Canvas 换色、disabled 管理员入口、HMAC 轮换、票据重放、公网内部接口拒绝、同库 schema 隔离、邮箱 ACL 阶段 A/B、反向回滚与失败事务 PostgreSQL CI、缓存旧值回填竞态、拒绝记录收敛、余额幂等、未知 credit 禁止直接冲正和永久失败人工重试 |
 | 历史 Key 隔离与迁移审计 | 旧 `key_type=link` 的认证/缓存/结算失败关闭；不得当普通 Key 扣款；194 原文件/checksum/历史不变且 runner 精确跳过；无旧路由/页面/部署入口 |
@@ -476,8 +484,8 @@ go build ./cmd/server
 - 全局首响应优化开启时，TTFT 从最终账号真实上游发送开始，以最终成功 attempt 的 2xx 响应头作为最早正常响应；关闭时使用首个真实语义输出。错误切号、调度排队和失败响应不计入，不能发送本地伪造 token 或篡改总耗时。
 - 文本请求最多按明确安全条件故障转移；媒体创建发出后绝不跨账号自动重放。
 - 流式 HTTP/WS 只有协议正式成功终态才能成功；EOF、读取错误、上游错误或缺终态必须显式失败。部分输出后不得合成成功终止事件；客户端断开后只允许有界 drain usage，禁止再写下游或重放上游请求。
-- 图片/视频任务使用公开 ID；查询固定回创建账号；成功一次计费，失败不扣费。
-- 用户响应和浏览器 Network 不出现供应商域名、账号 Base URL、供应商任务 ID或认证头。
+- 图片/视频按官方公开接口、ID、查询和计费语义运行；不对官方实现叠加私有余额冻结、私有签名媒体 URL 或自定义成功核销流程。工作台图片走同步接口且不依赖对象存储。
+- 非官方 OpenAI 通用视频适配保持停用。官方能力范围内的响应和资源访问按官方实现；私有签名代理/Edge Worker 仅为退役历史部署资料，不作为当前交付要求。
 - 可用渠道只展示渠道定价中且用户有权访问的模型，并在桌面/移动端完整可查看。
 - 支付回调验签、订单幂等和金额校验不能被 WAF 放行规则或前端状态替代。
 - 积分只统计成功余额消费且不可兑换；签到奖励通过余额发放事务发件箱入账。最低签到消费金额只读昨日成功消费，百分比奖励只读对应周期原始消费金额，浏览器参数不能改变用户、积分、消费基数、阶梯或奖励。

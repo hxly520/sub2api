@@ -109,26 +109,18 @@ func TestGatewayRoutesAlphaSearchRejectsUnsupportedGroup(t *testing.T) {
 func TestGatewayRoutesOpenAIImagesPathsAreRegistered(t *testing.T) {
 	router := newGatewayRoutesTestRouter()
 
-	for _, tc := range []struct {
-		method string
-		path   string
-		body   string
-	}{
-		{http.MethodPost, "/v1/images/generations", `{"model":"gpt-image-2","prompt":"draw a cat"}`},
-		{http.MethodPost, "/v1/images/edits", `{"model":"gpt-image-2","prompt":"draw a cat"}`},
-		{http.MethodPost, "/images/generations", `{"model":"gpt-image-2","prompt":"draw a cat"}`},
-		{http.MethodPost, "/images/edits", `{"model":"gpt-image-2","prompt":"draw a cat"}`},
-		{http.MethodGet, "/v1/images/generations/image-request-123", ""},
-		{http.MethodGet, "/v1/images/edits/image-request-123", ""},
-		{http.MethodGet, "/images/generations/image-request-123", ""},
-		{http.MethodGet, "/images/edits/image-request-123", ""},
+	for _, path := range []string{
+		"/v1/images/generations",
+		"/v1/images/edits",
+		"/images/generations",
+		"/images/edits",
 	} {
-		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"gpt-image-2","prompt":"draw a cat"}`))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
-		require.NotEqual(t, http.StatusNotFound, w.Code, "method=%s path=%s should hit OpenAI images handler", tc.method, tc.path)
+		require.NotEqual(t, http.StatusNotFound, w.Code, "path=%s should hit OpenAI images handler", path)
 	}
 }
 
@@ -278,26 +270,6 @@ func TestGatewayRoutesCompositeVideoLookupsUseGrokHandler(t *testing.T) {
 	}
 }
 
-func TestGatewayRoutesCompositeLocalVideoTasksUseGenericLookupHandlers(t *testing.T) {
-	router := newGatewayRoutesTestRouter(service.PlatformComposite)
-
-	for _, path := range []string{
-		"/v1/videos/video-local-123",
-		"/videos/video-local-123/content",
-		"/v1/video/generations/video-local-123",
-		"/video/generations/video-local-123/content",
-		"/v1/contents/generations/tasks/video-local-123",
-		"/contents/generations/tasks/video-local-123/content",
-	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		w := httptest.NewRecorder()
-
-		router.ServeHTTP(w, req)
-		require.NotEqual(t, http.StatusNotFound, w.Code, "path=%s should hit the generic local video task handler", path)
-		require.NotContains(t, w.Body.String(), "not supported for this platform")
-	}
-}
-
 func TestGatewayRoutesCompositeMessagesWithGrokModelUsesOpenAIGateway(t *testing.T) {
 	router := newGatewayRoutesTestRouter(service.PlatformComposite)
 
@@ -330,7 +302,7 @@ func TestGatewayRoutesCompositeChatCompletionsWithGrokModelUsesOpenAIGateway(t *
 	}
 }
 
-func TestGatewayRoutesOpenAIVideosPathsAreRegistered(t *testing.T) {
+func TestGatewayRoutesNonGrokVideosAreRejectedAtPlatformGate(t *testing.T) {
 	router := newGatewayRoutesTestRouter(service.PlatformOpenAI)
 
 	for _, tc := range []struct {
@@ -338,12 +310,14 @@ func TestGatewayRoutesOpenAIVideosPathsAreRegistered(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodPost, "/v1/videos", `{"model":"seedance-2.0-mini","prompt":"waves"}`},
-		{http.MethodPost, "/videos", `{"model":"seedance-2.0-mini","prompt":"waves"}`},
 		{http.MethodPost, "/v1/videos/generations", `{"model":"grok-imagine-video-1.5","prompt":"waves"}`},
 		{http.MethodPost, "/v1/videos", `{"model":"grok-imagine-video-1.5","prompt":"waves"}`},
 		{http.MethodPost, "/videos", `{"model":"grok-imagine-video-1.5","prompt":"waves"}`},
 		{http.MethodPost, "/videos/generations", `{"model":"grok-imagine-video-1.5","prompt":"waves"}`},
+		{http.MethodPost, "/v1/videos/edits", `{"model":"grok-imagine-video","prompt":"waves","video":{"url":"https://example.com/in.mp4"}}`},
+		{http.MethodPost, "/videos/edits", `{"model":"grok-imagine-video","prompt":"waves","video":{"url":"https://example.com/in.mp4"}}`},
+		{http.MethodPost, "/v1/videos/extensions", `{"model":"grok-imagine-video","prompt":"waves","video":{"url":"https://example.com/in.mp4"}}`},
+		{http.MethodPost, "/videos/extensions", `{"model":"grok-imagine-video","prompt":"waves","video":{"url":"https://example.com/in.mp4"}}`},
 		{http.MethodGet, "/v1/videos/request-123", ""},
 		{http.MethodGet, "/videos/request-123", ""},
 		{http.MethodGet, "/v1/videos/generations/request-123", ""},
@@ -366,26 +340,7 @@ func TestGatewayRoutesOpenAIVideosPathsAreRegistered(t *testing.T) {
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
-		require.NotEqual(t, http.StatusNotFound, w.Code, "method=%s path=%s", tc.method, tc.path)
-		require.NotContains(t, w.Body.String(), "Videos API is not supported for this platform")
-	}
-}
-
-func TestGatewayRoutesGrokVideoMutationsStayGrokOnly(t *testing.T) {
-	router := newGatewayRoutesTestRouter(service.PlatformOpenAI)
-
-	for _, path := range []string{
-		"/v1/videos/edits",
-		"/videos/edits",
-		"/v1/videos/extensions",
-		"/videos/extensions",
-	} {
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"grok-imagine-video","prompt":"waves"}`))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-
-		router.ServeHTTP(w, req)
-		require.Equal(t, http.StatusNotFound, w.Code, "path=%s", path)
+		require.Equal(t, http.StatusNotFound, w.Code, "method=%s path=%s", tc.method, tc.path)
 		require.Contains(t, w.Body.String(), "Videos API is not supported for this platform")
 	}
 }

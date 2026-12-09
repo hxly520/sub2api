@@ -7,7 +7,6 @@ import {
   formReasoningEffortMultipliersToAPI,
   formTimePricingToAPI,
   isValidPositiveMultiplier,
-  defaultMediaTierLabels,
   validateIntervals,
   validateReasoningEffortMultipliers,
   validateTimePricing,
@@ -177,16 +176,6 @@ describe('validateIntervals', () => {
       ]
       expect(validateIntervals(intervals, 'image', t)).toContain('maxGreaterThanMin')
     })
-  })
-})
-
-describe('defaultMediaTierLabels', () => {
-  it('uses relay video billing resolutions including 4K', () => {
-    expect(defaultMediaTierLabels('video')).toEqual(['480p', '720p', '1080p', '4k'])
-  })
-
-  it('keeps image tiers', () => {
-    expect(defaultMediaTierLabels('image')).toEqual(['1K', '2K', '4K', 'HD'])
   })
 })
 

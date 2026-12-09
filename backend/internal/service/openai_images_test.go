@@ -34,25 +34,6 @@ type openAIImagesReadErrorBody struct {
 func (b *openAIImagesReadErrorBody) Read([]byte) (int, error) { return 0, b.err }
 func (b *openAIImagesReadErrorBody) Close() error             { return nil }
 
-type cancelAwareOpenAIImagesUpstream struct {
-	HTTPUpstream
-	started chan struct{}
-	release chan struct{}
-}
-
-func (u *cancelAwareOpenAIImagesUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
-	close(u.started)
-	<-u.release
-	if err := req.Context().Err(); err != nil {
-		return nil, err
-	}
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(`{"created":1710000007,"data":[{"b64_json":"aGVsbG8="}]}`)),
-	}, nil
-}
-
 func (w *failingOpenAIImageWriter) Write(p []byte) (int, error) {
 	if w.writes >= w.failAfter {
 		return 0, errors.New("write failed: client disconnected")
@@ -83,63 +64,6 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_JSON(t *testing.T) {
 	require.Equal(t, "1K", parsed.SizeTier)
 	require.Equal(t, OpenAIImagesCapabilityNative, parsed.RequiredCapability)
 	require.False(t, parsed.Multipart)
-}
-
-func TestOpenAIGatewayServiceParseOpenAIImagesRequest_FireflyFixedTiers(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	for _, tt := range []struct {
-		model    string
-		wantTier string
-	}{
-		{model: "firefly-gpt-image-2-1k", wantTier: ImageBillingSize1K},
-		{model: "firefly-gpt-image-2-2k", wantTier: ImageBillingSize2K},
-		{model: "firefly-gpt-image-2-4k", wantTier: ImageBillingSize4K},
-	} {
-		t.Run(tt.model, func(t *testing.T) {
-			body := []byte(`{"model":"` + tt.model + `","prompt":"draw a cat","size":"1:1","image_size":"` + tt.wantTier + `"}`)
-			req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			rec := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(rec)
-			c.Request = req
-
-			parsed, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
-			require.NoError(t, err)
-			require.Equal(t, tt.model, parsed.Model)
-			require.Equal(t, tt.wantTier, parsed.ImageSize)
-			require.Equal(t, tt.wantTier, parsed.SizeTier)
-			require.Equal(t, OpenAIImagesCapabilityNative, parsed.RequiredCapability)
-		})
-	}
-}
-
-func TestOpenAIGatewayServiceParseOpenAIImagesRequest_FireflyRejectsConflictingTier(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	body := []byte(`{"model":"firefly-gpt-image-2-2k","prompt":"draw a cat","size":"1024x1024","image_size":"2K"}`)
-	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = req
-
-	_, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
-	require.EqualError(t, err, "size must match 2K for model firefly-gpt-image-2-2k")
-}
-
-func TestOpenAIGatewayServiceParseOpenAIImagesRequest_ImageSizeSetsBillingTier(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	body := []byte(`{"model":"gpt-image-2","prompt":"draw a cat","size":"16:9","image_size":"4K"}`)
-	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = req
-
-	parsed, err := (&OpenAIGatewayService{}).ParseOpenAIImagesRequest(c, body)
-	require.NoError(t, err)
-	require.Equal(t, "4K", parsed.ImageSize)
-	require.Equal(t, ImageBillingSize4K, parsed.SizeTier)
 }
 
 func TestOpenAIGatewayServiceParseOpenAIImagesRequest_MultipartEdit(t *testing.T) {
@@ -579,37 +503,6 @@ func TestAccountSupportsOpenAIEndpointCapability(t *testing.T) {
 		require.True(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions))
 		require.True(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityEmbeddings))
 		require.True(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityAlphaSearch))
-		require.False(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityVideos))
-	})
-
-	t.Run("legacy video account requires an exact public model mapping", func(t *testing.T) {
-		account := &Account{
-			Platform: PlatformOpenAI,
-			Type:     AccountTypeAPIKey,
-			Credentials: map[string]any{
-				"model_mapping": map[string]any{
-					"seedance-2.0": "relay/seedance-2.0",
-					"text-*":       "relay/text-*",
-				},
-			},
-		}
-
-		require.True(t, account.SupportsOpenAIEndpointCapabilityForModel(OpenAIEndpointCapabilityVideos, "seedance-2.0"))
-		require.False(t, account.SupportsOpenAIEndpointCapabilityForModel(OpenAIEndpointCapabilityVideos, "text-model"))
-		require.False(t, account.SupportsOpenAIEndpointCapabilityForModel(OpenAIEndpointCapabilityVideos, "grok-video"))
-	})
-
-	t.Run("explicit video capability supports passthrough models", func(t *testing.T) {
-		account := &Account{
-			Platform: PlatformOpenAI,
-			Type:     AccountTypeAPIKey,
-			Credentials: map[string]any{
-				"openai_capabilities": []any{"videos"},
-			},
-		}
-
-		require.True(t, account.SupportsOpenAIEndpointCapabilityForModel(OpenAIEndpointCapabilityVideos, "custom-video-model"))
-		require.False(t, account.SupportsOpenAIEndpointCapabilityForModel(OpenAIEndpointCapabilityChatCompletions, "gpt-5"))
 	})
 
 	t.Run("OpenAI OAuth 默认仅兼容 chat", func(t *testing.T) {
@@ -698,6 +591,67 @@ func TestAccountSupportsOpenAIEndpointCapability(t *testing.T) {
 
 		require.False(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions))
 		require.True(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityEmbeddings))
+	})
+
+	t.Run("空 openai_capabilities（{}）与未配置一致，不排除 OAuth 文本调度", func(t *testing.T) {
+		account := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"openai_capabilities": map[string]any{},
+			},
+		}
+
+		require.True(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions))
+		require.True(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityResponses))
+	})
+
+	t.Run("空 openai_capabilities（[]any）与未配置一致，不排除 OAuth 文本调度", func(t *testing.T) {
+		account := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"openai_capabilities": []any{},
+			},
+		}
+
+		require.True(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions))
+	})
+
+	t.Run("空 openai_capabilities（[]string）与未配置一致，不排除 OAuth 文本调度", func(t *testing.T) {
+		account := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"openai_capabilities": []string{},
+			},
+		}
+
+		require.True(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions))
+	})
+
+	t.Run("非空但全 false 的 map 仍按显式禁用处理，不默认放行", func(t *testing.T) {
+		account := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"openai_capabilities": map[string]any{"chat_completions": false},
+			},
+		}
+
+		require.False(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions))
+	})
+
+	t.Run("类型异常（字符串）仍视为已配置但不含能力，不默认放行", func(t *testing.T) {
+		account := &Account{
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"openai_capabilities": "chat_completions",
+			},
+		}
+
+		require.False(t, account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions))
 	})
 
 	t.Run("未知能力不应默认放行", func(t *testing.T) {
@@ -1184,7 +1138,6 @@ func TestOpenAIGatewayServiceForwardImages_OAuth429CarriesSameAccountRetryWindow
 	require.True(t, failoverErr.RetryableOnSameAccount)
 	require.Equal(t, time.Second, failoverErr.SameAccountRetryDelay)
 	require.WithinDuration(t, startedAt.Add(openAIOAuth429RetryWindow), failoverErr.SameAccountRetryDeadline, time.Second)
-	require.True(t, failoverErr.MediaOutcomeKnownFailed)
 }
 
 func TestOpenAIImagesOAuthBodyReadTransportErrorFailover(t *testing.T) {
@@ -1439,148 +1392,6 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyGenerationUsesConfiguredV1BaseU
 	require.Equal(t, "aGVsbG8=", gjson.Get(rec.Body.String(), "data.0.b64_json").String())
 }
 
-func TestOpenAIGatewayServiceForwardImages_APIKeyNonStreamDrainsAfterClientCancel(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	body := []byte(`{"model":"gpt-image-2","prompt":"draw a cat","response_format":"b64_json"}`)
-	requestCtx, cancelRequest := context.WithCancel(context.Background())
-	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body)).WithContext(requestCtx)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = req
-
-	upstream := &cancelAwareOpenAIImagesUpstream{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
-	parsed, err := svc.ParseOpenAIImagesRequest(c, body)
-	require.NoError(t, err)
-	account := &Account{
-		ID: 6, Name: "openai-apikey", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
-		Credentials: map[string]any{"api_key": "test-api-key", "base_url": "https://image-upstream.example/v1"},
-	}
-
-	type forwardResult struct {
-		result *OpenAIForwardResult
-		err    error
-	}
-	done := make(chan forwardResult, 1)
-	go func() {
-		result, forwardErr := svc.ForwardImages(requestCtx, c, account, body, parsed, "")
-		done <- forwardResult{result: result, err: forwardErr}
-	}()
-	<-upstream.started
-	cancelRequest()
-	close(upstream.release)
-
-	forwarded := <-done
-	require.NoError(t, forwarded.err)
-	require.NotNil(t, forwarded.result)
-	require.Equal(t, 1, forwarded.result.ImageCount)
-}
-
-func TestOpenAIGatewayServiceForwardImages_APIKeyCompletedWithoutImageIsDefinitiveFailure(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	tests := []struct {
-		name        string
-		requestBody string
-		contentType string
-		response    string
-	}{
-		{
-			name:        "non-stream response",
-			requestBody: `{"model":"gpt-image-2","prompt":"draw a cat","response_format":"b64_json"}`,
-			contentType: "application/json",
-			response:    `{"created":1710000007,"data":[]}`,
-		},
-		{
-			name:        "completed stream",
-			requestBody: `{"model":"gpt-image-2","prompt":"draw a cat","stream":true,"response_format":"b64_json"}`,
-			contentType: "text/event-stream",
-			response:    "data: {\"type\":\"image_generation.completed\",\"data\":[]}\n\n",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			body := []byte(tt.requestBody)
-			req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			rec := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(rec)
-			c.Request = req
-
-			svc := &OpenAIGatewayService{
-				cfg: &config.Config{},
-				httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{tt.contentType}},
-					Body:       io.NopCloser(strings.NewReader(tt.response)),
-				}},
-			}
-			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
-			require.NoError(t, err)
-			account := &Account{
-				ID: 7, Name: "openai-apikey-empty", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
-				Credentials: map[string]any{"api_key": "test-api-key", "base_url": "https://image-upstream.example/v1"},
-			}
-
-			result, err := svc.ForwardImages(context.Background(), c, account, body, parsed, "")
-			require.Nil(t, result)
-			require.Error(t, err)
-			require.True(t, IsMarkedDefinitiveMediaGenerationFailure(err))
-		})
-	}
-}
-
-func TestOpenAIGatewayServiceForwardImages_APIKeyClassifiesMediaFailureOutcome(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	body := []byte(`{"model":"gpt-image-2","prompt":"draw a cat","response_format":"b64_json"}`)
-
-	tests := []struct {
-		name       string
-		statusCode int
-		body       string
-		known      bool
-	}{
-		{name: "explicit insufficient balance", statusCode: http.StatusForbidden, body: `{"message":"Insufficient account balance"}`, known: true},
-		{name: "provider queue cancelled", statusCode: http.StatusBadGateway, body: `{"message":"管理员取消：生图池排队任务已清空"}`, known: true},
-		{name: "generic bad gateway", statusCode: http.StatusBadGateway, body: `{"message":"service temporarily unavailable"}`},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			rec := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(rec)
-			c.Request = req
-
-			svc := &OpenAIGatewayService{
-				cfg: &config.Config{},
-				httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
-					StatusCode: tt.statusCode,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(tt.body)),
-				}},
-			}
-			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
-			require.NoError(t, err)
-			account := &Account{
-				ID: 7, Name: "openai-apikey-error", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
-				Credentials: map[string]any{"api_key": "test-api-key", "base_url": "https://image-upstream.example/v1"},
-			}
-
-			result, err := svc.ForwardImages(context.Background(), c, account, body, parsed, "")
-			require.Nil(t, result)
-			var failoverErr *UpstreamFailoverError
-			require.ErrorAs(t, err, &failoverErr)
-			require.Equal(t, tt.known, failoverErr.MediaOutcomeKnownFailed)
-		})
-	}
-}
-
 func TestOpenAIGatewayServiceForwardImages_APIKeyAccessStateUsesTypedFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-image-1","prompt":"draw a cat"}`)
@@ -1623,7 +1434,6 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyAccessStateUsesTypedFailover(t 
 	require.Equal(t, http.StatusBadGateway, failoverErr.ClientStatusCode)
 	require.Equal(t, openAIUpstreamAccessUnavailableClientMessage, failoverErr.ClientMessage)
 	require.False(t, failoverErr.RetryableOnSameAccount)
-	require.True(t, failoverErr.MediaOutcomeKnownFailed)
 	require.Equal(t, "req_images_access_state", failoverErr.ResponseHeaders.Get("x-request-id"))
 	require.False(t, c.Writer.Written())
 }

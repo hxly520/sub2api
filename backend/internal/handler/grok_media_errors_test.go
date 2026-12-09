@@ -151,11 +151,14 @@ func TestGrokImageEditInternalAndRetryableErrorsRemainUpstreamErrors(t *testing.
 			require.NotEqual(t, "invalid_request_error", gjson.GetBytes(recorder.Body.Bytes(), "error.type").String())
 			metrics := h.gatewayService.SnapshotOpenAIAccountSchedulerMetrics()
 			require.Positive(t, metrics.RuntimeStatsAccountCount, "calls=%d response=%s", upstream.calls, recorder.Body.String())
-			if !retryable {
+			if retryable {
+				require.Greater(t, upstream.calls, 1)
+				require.Positive(t, metrics.AccountSwitchTotal)
+			} else {
 				require.Equal(t, http.StatusBadGateway, recorder.Code)
+				require.Equal(t, 1, upstream.calls)
+				require.Zero(t, metrics.AccountSwitchTotal)
 			}
-			require.Equal(t, 1, upstream.calls, "a dispatched media creation must not be replayed")
-			require.Zero(t, metrics.AccountSwitchTotal)
 			slots.assertReleased(t)
 		})
 	}
@@ -239,7 +242,7 @@ func TestGrokImagesPreservesUpstreamErrorOnSyncAndAsyncRoutes(t *testing.T) {
 					require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
 					responseBody = recorder.Body.Bytes()
 				}
-				require.Equal(t, "Image could not be decoded: [upstream URL]", gjson.GetBytes(responseBody, "error.message").String())
+				require.Equal(t, "Image could not be decoded: https://example.test/image?access_token=***&size=1", gjson.GetBytes(responseBody, "error.message").String())
 				require.Equal(t, "invalid_image", gjson.GetBytes(responseBody, "error.code").String())
 				require.Equal(t, "invalid_request_error", gjson.GetBytes(responseBody, "error.type").String())
 				require.NotContains(t, string(responseBody), "secret")

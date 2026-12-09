@@ -1,14 +1,17 @@
 # 52Token 二开版本发布与升级运行手册
 
+> **v0.2.28 本轮发布边界**：用户已确认媒体回官方并停用非官方视频，私有历史数据只审计；保留积分/TTFT/48KiB/可盈支付/首页帮助。门禁改测官方图片同步/异步/批量与官方后扣费、官方视频平台准入、历史Key隔离，不再要求维持已退役私有媒体创建/冻结契约。其他历史发布步骤不变，full Release/GHCR、精确Tag、人工Compose。见 `RELEASE_V0_2_28_52T_1_CN.md`。
+
 > 本手册只描述当前源码和可复核的发布动作，不记录生产密钥、数据库连接串、GHCR PAT 或用户数据。生产 Sub2API 容器始终由维护者手工切换；自动化只负责检查、构建和发布候选产物。
 
 > **候选源码边界**：提链/额度卡已从当前候选的运行时代码、路由、前端页面和部署入口移除；本次未切换生产容器，尚未核验生产运行态是否停用。下文旧版本的相关接口、配置、账本、验收和回滚步骤仅为历史或审计资料，不是当前候选的部署、启用或回滚指令。`194_link_cards.sql` 原文件、原 checksum 和既有迁移历史保持不变，当前候选迁移 runner 按完整文件名跳过它；不得借升级重新启用旧入口或把历史提链 Key 当作普通 Key 使用。
 
-### 当前候选总览：v0.2.24-52t.1（2026-11-21）
+### 当前候选总览：v0.2.28-52t.1（2026-12-08，实施中）
 
-- 当前从私有 `main` 合并官方 `v0.2.24`，后端 Go `1.27.4`、前端 Node `24` / pnpm `9`。精确 Git 身份、8 份新增官方迁移、局部验证和待办见[升级交接](RELEASE_V0_2_24_52T_1_CN.md)。
-- 提链、额度卡不重新启用；旧 Key、旧快照、历史账本和非普通用户资金媒体冻结不回落到普通余额。积分、工作台和其他独立容器不属于本次发布或替换范围。
-- 继续走 `image-update-required`、精确 annotated Tag、同 Tag 质量/安全、full 五平台归档、Buildx amd64/arm64 GHCR 和人工 Compose。切换前须核验当前生产镜像、迁移、在途媒体与回滚条件，备份数据库但不提前运行生产迁移。
+- 当前从私有 main 合并官方 `v0.2.28`，候选版本 `0.2.28-52t.1`，精确身份和门禁见[本轮升级交接](RELEASE_V0_2_28_52T_1_CN.md)。本手册记录截至交接文档的 pending/completed 状态，不预写发布、上传或生产切换完成。
+- 网关、协议、重试、计费、调度、图片与视频行为遵循官方 `v0.2.28`。生图工作台采用同步图片生成/编辑接口，不依赖对象存储；官方异步图片只有在其他调用方启用时才检查存储配置。非官方 OpenAI 通用视频链路禁用，私有媒体冻结/核销与签名代理仅保留审计历史。
+- 保留同库积分/签到、TTFT/首字优化、Codex 48 KiB 头保护、KeyingPay V2、既有首页/帮助及提链退役隔离。只交付 Sub2API 镜像，积分和工作台等其他容器不属于本次镜像替换范围。
+- 继续走 `image-update-required`、精确 annotated Tag、同 Tag 质量/安全、full Release/GHCR 和人工 Compose。切换前检查官方媒体路径与历史数据只读状态；不得运行私有媒体清算、自动重跑旧媒体任务或清零共享 `users.frozen_balance`。
 
 ### 历史候选总览（2026-10-24）
 
@@ -40,7 +43,7 @@
 
 - 官方 Release 固定为 `v0.2.15`，peeled commit `f2669c8cf62555cd92389b3f55920e9e6e7c6ff2`。tag 内 `backend/cmd/server/VERSION=0.2.14`，私有候选主动设置 `0.2.15-52t.1`；构建和检查使用 Go `1.27.2`。
 - 从私有 `main` `27f5e0c2ffa6ff50c37e9fb2d3bb6cc849aeaf1f` 合入；merge-base 为官方 v0.2.11 `96f4c115c9749078f90cbf210a01d39baf3f53b6`。分支 `codex/upgrade-v0.2.15-compat` 保留双亲 merge 谱系；兼容审查、测试与 PR #16 已完成，已合入 main。
-- 当时保留积分/签到同库桥接、提链/额度卡账本及既有图片/视频冻结释放核销、统一媒体接口、TTFT、Codex 48 KiB 头部保护及 KeyingPay V2；官方网关、协议、重试、缓存、调度和通用计费采用 v0.2.15。Seedance 按用户确认继续官方后扣费。
+- 当时保留积分/签到同库桥接、提链/额度卡账本及既有图片/视频冻结释放核销、统一媒体接口、TTFT、Codex 48 KiB 头部保护及 KeyingPay V2；官方网关、协议、重试、缓存、调度和通用计费采用 v0.2.15。此条是历史范围，不适用于当前 v0.2.28 候选。
 - 新增 `241_add_payment_order_bonus_amount.sql`、`241_add_typesafe_platform.sql`、`242_drop_platform_check_constraints.sql`；双 `241` 必须按完整文件名独立执行。旧私有迁移原名和 checksum 不变。checksum 以 UTF-8 内容经 `strings.TrimSpace` 后计算 SHA256；已核验的 10 份私有迁移及 238b/239/240 共 13 份与生产记录匹配，不代表新增迁移已执行。
 - 重点回归充值实付/赠送/折扣/到账/退款与 KeyingPay 幂等，普通 Key 删除后的官方余额结算与当时提链在途退款/结算（仅历史测试范围，不是当前失败关闭验证证据），WS 后续轮次价格刷新、图像输入费用及 Claude 计费。`kimi-k3` 零 usage 是单独待确认事项，本次升级不授权估计扣费或历史追扣。
 - 本地测试、隔离数据库迁移/事务回归、PR、CI、安全扫描、Release、GHCR 与服务器候选缓存全部完成，详细证据见 `RELEASE_V0_2_15_52T_1_CN.md`。沿用 full GoReleaser/GHCR，不改用新的官方矩阵发布方式。
@@ -57,9 +60,9 @@
 
 - 官方 Release 固定为 `v0.2.11`，peeled commit `96f4c115c9749078f90cbf210a01d39baf3f53b6`。官方 tag 树内的 `backend/cmd/server/VERSION` 仍为 `0.2.10`；私有候选版本文件改为 `0.2.11-52t.1`，以与候选 Tag 保持一致。
 - 私有起点为 `3c990be5c8fe5b2105a7abfeed8a6f27679227a4`，merge-base 为官方 `v0.2.5` peeled commit `86f93c28ee34cc74b629dafb748bd5ac5ca8c5ea`。当前分支保留双亲 merge 谱系，未压平官方历史。
-- 官方网关、协议转换、计费、重试、缓存、账号调度、管理功能与前端按 `v0.2.11` 为准；仅在官方入口保留本手册列明的积分/签到、额度卡账本、媒体冻结/释放/核销、统一媒体与视频、TTFT、Codex 48 KiB 防护、KeyingPay V2、当前首页/帮助页及 Logo 等私有产品契约。
+- 官方网关、协议转换、计费、重试、缓存、账号调度、管理功能与前端按 `v0.2.11` 为准；仅在官方入口保留本手册列明的积分/签到、额度卡账本、媒体冻结/释放/核销、统一媒体与视频、TTFT、Codex 48 KiB 防护、KeyingPay V2、当前首页/帮助页及 Logo 等私有产品契约。此条只记录历史候选，不代表现行保留范围。
 - 私有 `points-system/`、额度卡实现与迁移、KeyingPay provider、首页和帮助页静态资源均保留。官方新增迁移为 `238b_content_moderation_engine_meta.sql`、`239_channel_reasoning_effort_multipliers.sql`、`240_affiliate_ledger_operation_id.sql`；私有迁移不重命名、不覆盖，按完整文件名和 checksum 执行。
-- 官方新增 Seedance 路径维持官方请求后计费，不接入私有媒体预冻结。现有图片及视频任务仍保留既有余额冻结、明确失败释放与成功核销语义；未知终态不擅自退款。
+- 官方新增 Seedance 路径维持官方请求后计费，不接入私有媒体预冻结。该段描述的是 v0.2.11 历史候选；当前媒体冻结/释放/核销已退役，按本轮官方行为处理。
 - 后端核心兼容适配、全量门禁和 Codex 48 KiB 边界回归尚未完成时，不创建 Release 或推送 GHCR 镜像。发布策略为 `image-update-required`；只发布 Sub2API 镜像，生产切换由维护者手动执行。
 - SSH 只读核验的运行版本为 `0.2.5-52t.1`，服务 healthy、重启数为 0；当前候选尚未上传服务器或替换容器。积分、生图工作台、额度卡独立服务、数据库、Redis 与 Nginx 不在本轮部署范围。
 
@@ -82,14 +85,13 @@
 - GHCR: `ghcr.io/hxly520/sub2api:0.2.1-52t.3`; manifest `sha256:f27bbe666ae8cb582adc6755c27b29ce2d4ba95dc0156546788b1d236ce90ff0`; amd64 `sha256:6b229be0feb37e25df1f9fbcdb94b00ededc7a8456e92e16eb1b51c1868ab736`; arm64 `sha256:0771d5278face508e2e1ee37f73604cbec10bff36422721c97832ed53c0a8924`.
 - Production: server, database, and running containers remain unchanged; the maintainer performs the manual image switch.
 
-## 1. 保留范围与冲突规则
+## 1. 当前保留范围与冲突规则
 
-当前升级的官方网关、协议转换、账号调度、重试、缓存、计费和错误处理以已批准的精确官方 Release 为准；本文件第 0 节的 `v0.2.15` 仅为历史。只在官方入口保留下列现行产品契约与历史数据隔离边界：
+当前升级的官方网关、协议转换、账号调度、重试、缓存、计费、图片和视频处理以已批准的精确官方 `v0.2.28` Release 为准。只在官方入口保留下列产品契约与历史数据隔离边界：
 
 - 同库积分/签到系统；
 - 历史提链数据只审计保留，旧 Key 在认证/缓存/结算链路失败关闭，禁止回落普通余额；
-- 图片/视频任务的冻结、释放和核销；
-- 统一媒体 API、视频模型兼容；
+- 官方媒体 API、路由、平台/模型准入、任务查询和官方计费行为；工作台图片使用同步接口，非官方 OpenAI 通用视频链路禁用；
 - 首字 Token/TTFT 记录、Codex `x-codex-turn-state` 48 KiB 保护；
 - 当前未登录首页、帮助页和独立 `points-system`/`infinite-canvas` 部署契约。
 
@@ -122,7 +124,7 @@ Pop-Location
 git diff --check
 ```
 
-重点回归：GPT-5.6 长上下文双倍计费、媒体一次提交与失败释放、历史提链 Key 失败关闭与迁移审计、视频统一接口、TTFT 开关和失败 attempt 隔离、Codex 头部上限，以及首页/帮助页静态资源。
+重点回归：GPT-5.6 长上下文双倍计费；官方图片生成/编辑同步接口和官方异步/批量能力（仅在相应配置启用时）；官方视频平台/模型准入与官方后扣费；非官方 OpenAI 通用视频路由关闭；历史提链 Key 失败关闭与迁移审计；TTFT 开关和失败 attempt 隔离；Codex 头部上限；首页/帮助页静态资源。不得按退役私有媒体冻结/释放/核销规则测试或处理生产资金。
 
 当前候选另须完成隔离 PostgreSQL 迁移/事务回归、KeyingPay 充值赠送与退款金额核验，以及历史提链 Key 不进入普通认证/缓存/余额结算的隔离验证。`194_link_cards.sql` 原文件、checksum 和已应用历史保持不变；当前 runner 必须精确跳过该文件，官方同号迁移照常处理。正式计费只接受真实 usage，不以“请求成功”推断缺失的 token 数。
 
@@ -160,7 +162,7 @@ docker compose pull sub2api
 docker compose up -d --no-deps sub2api
 ```
 
-切换后检查 `/health`、登录、原有 API、积分、历史提链 Key 失败关闭、媒体/视频和首页/帮助页；对比分组生图开关 true/false 均未改变，并核验 246 的原 filename/checksum 记录；确认无误再清理旧镜像。积分服务和 `infinite-canvas` 容器不随 Sub2API 镜像自动替换。
+切换后检查 `/health`、登录、原有 API、积分、历史提链 Key 失败关闭、官方图片同步接口/视频准入与计费、非官方通用视频路由关闭，以及首页/帮助页；对比分组生图开关 true/false 均未改变，并核验 246 的原 filename/checksum 记录；确认无误再清理旧镜像。工作台独立镜像和积分服务不随 Sub2API 镜像自动替换；工作台使用同步图片接口，不需要对象存储配置。
 
 ## 5. 回滚
 

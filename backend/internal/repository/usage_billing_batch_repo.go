@@ -21,7 +21,6 @@ var (
 	errUsageBillingBatchNilCommand       = errors.New("usage billing batch contains nil command")
 	errUsageBillingBatchDedupRowMissing  = errors.New("usage billing dedup row missing after claim conflict")
 	errUsageBillingBatchNonFiniteAmount  = errors.New("usage billing batch contains non-finite amount")
-	errUsageBillingBatchMediaHold        = errors.New("media balance holds require single-command settlement")
 )
 
 type usageBillingRequestKey struct {
@@ -113,9 +112,6 @@ func validateUsageBillingBatch(cmds []*service.UsageBillingCommand) (int64, erro
 		cmd.Normalize()
 		if cmd.RequestID == "" {
 			return 0, service.ErrUsageBillingRequestIDRequired
-		}
-		if cmd.MediaBalanceHoldRequestID != "" {
-			return 0, errUsageBillingBatchMediaHold
 		}
 		for _, amount := range []float64{cmd.BalanceCost, cmd.SubscriptionCost, cmd.APIKeyQuotaCost, cmd.APIKeyRateLimitCost, cmd.AccountQuotaCost} {
 			if math.IsNaN(amount) || math.IsInf(amount, 0) {

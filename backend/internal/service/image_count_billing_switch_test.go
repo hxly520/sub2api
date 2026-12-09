@@ -137,31 +137,6 @@ func TestCalculateOpenAIRecordUsageCost_ImageCountBillingIgnoresMixedRequests(t 
 	require.Greater(t, cost.TotalCost, 0.0)
 }
 
-func TestCalculateOpenAIRecordUsageCost_ImageCountBillingHonorsReservedSnapshot(t *testing.T) {
-	ctx := context.Background()
-	groupID := int64(906)
-	model := "gpt-image-2"
-	resolver := newOpenAITokenImageChannelPricingResolverForTest(t, groupID, model)
-	apiKey := &APIKey{ID: 6, GroupID: &groupID, Group: &Group{
-		ID: groupID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
-		AllowImageGeneration: true, ImageCountBilling: true, ImagePrice1K: f64p(0.6),
-	}}
-	svc := &OpenAIGatewayService{billingService: resolver.billingService, resolver: resolver}
-	result := &OpenAIForwardResult{Model: model, ImageCount: 2, ImageSize: "1K", ImageEndpoint: true}
-	tokens := UsageTokens{InputTokens: 1000, OutputTokens: 1000}
-
-	official, err := svc.calculateOpenAIRecordUsageCost(ctx, result, apiKey, []string{model}, 1, 1, 1, 1, tokens, "", nil)
-	require.NoError(t, err)
-	require.Equal(t, string(BillingModeImage), official.BillingMode)
-	require.InDelta(t, 1.2, official.ActualCost, 1e-12)
-
-	reserved := &MediaGenerationPricingSnapshot{Mode: BillingModeImage, UnitPrice: 0.2, RateMultiplier: 0.5}
-	frozen, err := svc.calculateOpenAIRecordUsageCost(ctx, result, apiKey, []string{model}, 1, 1, 1, 1, tokens, "", nil, reserved)
-	require.NoError(t, err)
-	require.Equal(t, string(BillingModeImage), frozen.BillingMode)
-	require.InDelta(t, 0.2, frozen.ActualCost, 1e-12, "live group changes must not reprice an existing reservation")
-}
-
 func TestGroupService_ImageCountBillingValidation(t *testing.T) {
 	ctx := context.Background()
 

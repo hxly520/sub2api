@@ -136,8 +136,8 @@
 </tr>
 
 <tr>
-<td width="180"><a href="https://www.axisnow.io/"><img src="assets/partners/logos/axisnow.jpg" alt="AxisNow" width="150"></a></td>
-<td>感谢 AxisNow 赞助了本项目！<a href="https://www.axisnow.io/">AxisNow</a> 保护并加速网站与 API，兼顾中国大陆及全球的访问体验，并通过客户端 SDK，将加速与安全能力延伸至原生/移动 App — <strong>自建私有部署 CDN</strong>｜<strong>订阅式高防 CDN</strong>｜<strong>自主可控、灵活组合的 CDN 网络</strong>。</td>
+<td width="180"><a href="https://www.axisnow.io/zh/docs/guide/sub2api"><img src="assets/partners/logos/axisnow.jpg" alt="AxisNow" width="150"></a></td>
+<td>使用 AxisNow 保护并加速你的 Sub2API<br>为中国大陆用户提供优化线路，通过 WAF 和速率控制保护 API 入口，支持自建或订阅 CDN 边缘节点。<a href="https://www.axisnow.io/zh/docs/guide/sub2api">查看 Sub2API 接入教程 →</a></td>
 </tr>
 
 <tr>
@@ -163,11 +163,6 @@
 <tr>
 <td width="180"><a href="https://t.me/AACC8888888"><img src="assets/partners/logos/ooko.ai.png" alt="ooko.ai" width="150"></a></td>
 <td>🔑 高价收 AI 账号｜Gemini · Claude · GPT｜大小号通收，各种渠道都要｜支持按量跑付｜寻一手大厂资源，我上 KEY 。<br>微信：Liuyou-zawd｜TG：<a href="https://t.me/AACC8888888">AACC8888888</a></td>
-</tr>
-
-<tr>
-<td width="180"><a href="https://niuproxy.com/?utm_source=sub2api&utm_medium=sub2api&ref=sub2api"><img src="assets/partners/logos/NiuProxy.jpg" alt="NiuProxy" width="150"></a></td>
-<td><a href="https://niuproxy.com/?utm_source=sub2api&utm_medium=sub2api&ref=sub2api">NiuProxy</a> 为网页抓取、AI 智能体、自动化和数据采集提供高性价比的全球代理解决方案。住宅代理低至 $0.35/GB，覆盖 190+ 个国家和地区，套餐灵活，支持 HTTP(S)/SOCKS5 协议。<br>🎁 使用优惠码 PAY2 充值立享 9 折优惠！</td>
 </tr>
 
 <tr>
@@ -212,15 +207,16 @@ Sub2API 是一个 AI API 网关平台，用于分发和管理 AI 产品订阅的
 
 ## 私有维护分支说明
 
-本仓库是 `hxly520/sub2api` 的 52Token 维护主线。当前候选基于官方稳定 Release `v0.2.18`（peeled commit `ac1b8f1271be0d674fa6f074403c1410f30a3a81`），私有版本为 `0.2.18-52t.1`，Go `1.27.3`。官方 tag 中 VERSION 滞后为 `0.2.17`，私有版本以自己的精确 Tag 为准。
+本仓库是 `hxly520/sub2api` 的 52Token 维护主线。当前实施中的升级候选基于官方 `v0.2.28`，分支 `codex/upgrade-v0.2.28-52t`，候选版本 `0.2.28-52t.1`；尚未发布或切换生产。准确提交、测试和交付状态见 [v0.2.28 升级交接](docs/RELEASE_V0_2_28_52T_1_CN.md)。
 
 - **全部停用提链/额度卡**：移除 Sub2API 内提链中心、管理页、API、专用鉴权/计费和公共额度卡页，独立额度卡部署不再属于发布范围。旧 Key 必须失败关闭，不得回落为普通 Key 扣创建者余额。
-- **保留其他二开**：积分/签到同库桥接；图片/视频余额冻结、失败释放与成功核销；统一媒体 API；首字 Token/TTFT 优化；Codex 响应头单值 48 KiB 保护；KeyingPay V2（可盈Pay）；现有首页、帮助页、Logo 与导航。
-- **官方核心优先**：网关、协议、通用计费、重试、缓存和账号调度采用官方 v0.2.18，不恢复旧广泛请求重放或平行计费。
-- **数据不删除**：`194_link_cards.sql` 原文件及 checksum 保留审计，当前 runner 按完整文件名跳过；旧表和流水不删除、不自动退余额。新官方迁移 `242_group_i18n.sql` 至 `246_enable_gemini_image_generation_groups.sql` 与既有同号文件独立共存。
-- **仅人工切换 Sub2API**：分类 `image-update-required`，通过精确 annotated Tag、CI/安全门禁和 GHCR 发布不可变镜像，上传/缓存后由维护者手工替换。积分、生图工作台、数据库、Redis、Nginx 和宿主静态文件不随该镜像自动修改。
+- **保留其他二开**：积分/签到同库桥接；首字 Token/TTFT 优化；Codex 响应头单值 48 KiB 保护；KeyingPay V2（可盈Pay）；现有首页、帮助页、Logo 与导航。媒体路由、任务、重试和计费采用官方 v0.2.28 行为，不保留私有媒体冻结/核销或签名代理。
+- **官方媒体边界**：生图工作台使用官方同步 `/v1/images/generations` 与 `/v1/images/edits`，不依赖对象存储。官方异步图片仅在另有调用方明确配置对象存储时使用；非官方 OpenAI 通用视频链路停用，视频能力遵循官方实现与平台准入。
+- **官方核心优先**：网关、协议、通用计费、重试、缓存、账号调度和媒体行为采用官方 v0.2.28，不恢复旧广泛请求重放、私有媒体计费旁路或旧视频适配。
+- **数据不删除**：`194_link_cards.sql`、媒体历史迁移、表和资金流水保留作审计；额度卡迁移按文档记录跳过，私有媒体任务与冻结记录只读，不重跑、不自动清算或退款。新官方迁移按完整文件名与 checksum 和既有同号文件独立共存。
+- **仅人工切换 Sub2API**：按本轮发布流程构建并校验不可变镜像，上传/缓存后由维护者手工替换。积分、生图工作台、数据库、Redis、Nginx 和宿主静态文件不随该镜像自动修改。
 
-当前是候选源码范围说明，不代表生产已经切换或停用完成。测试、镜像 digest、服务器缓存及人工切换状态见 [v0.2.18 交接](docs/RELEASE_V0_2_18_52T_1_CN.md)；维护入口见 [AGENTS.md](AGENTS.md)、[二开功能清单](docs/PRIVATE_CUSTOMIZATION_CN.md) 和 [发布运行手册](docs/PRIVATE_RELEASE_RUNBOOK_CN.md)。历史版本中的“保留提链/额度卡”只属当时审计记录，不得据此恢复现行功能。
+本节描述当前候选源码范围，不代表生产已经切换或工作台已部署新构建。旧发布交接与媒体冻结/代理内容均是对应历史版本的审计记录，不是当前运行契约。维护入口见 [AGENTS.md](AGENTS.md)、[二开功能清单](docs/PRIVATE_CUSTOMIZATION_CN.md) 和 [发布运行手册](docs/PRIVATE_RELEASE_RUNBOOK_CN.md)。
 
 ## 生态项目
 

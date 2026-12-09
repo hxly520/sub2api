@@ -664,10 +664,10 @@ func TestResponsesGrok429FailoverHandlesMixedStatuses(t *testing.T) {
 	})
 }
 
-func TestGrokMedia429CreationDoesNotReplay(t *testing.T) {
+func TestGrokMedia429FailoverIsBounded(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	t.Run("first 429 is returned without a second create", func(t *testing.T) {
+	t.Run("first 429 selects one healthy followup", func(t *testing.T) {
 		_, _, upstream, router, cleanup := newGrokCredentialFailoverHandler(t, "first_429")
 		defer cleanup()
 		recorder := httptest.NewRecorder()
@@ -676,11 +676,11 @@ func TestGrokMedia429CreationDoesNotReplay(t *testing.T) {
 
 		router.ServeHTTP(recorder, req)
 
-		require.Equal(t, http.StatusTooManyRequests, recorder.Code, recorder.Body.String())
-		require.Equal(t, []int64{801}, upstream.accountHits())
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		require.Equal(t, []int64{801, 802}, upstream.accountHits())
 	})
 
-	t.Run("429 does not sweep the account pool", func(t *testing.T) {
+	t.Run("second 429 stops without sweeping a third account", func(t *testing.T) {
 		_, _, upstream, router, cleanup := newGrokCredentialFailoverHandler(t, "all_429")
 		defer cleanup()
 		recorder := httptest.NewRecorder()
@@ -690,7 +690,7 @@ func TestGrokMedia429CreationDoesNotReplay(t *testing.T) {
 		router.ServeHTTP(recorder, req)
 
 		require.Equal(t, http.StatusTooManyRequests, recorder.Code, recorder.Body.String())
-		require.Equal(t, []int64{801}, upstream.accountHits())
+		require.Equal(t, []int64{801, 802}, upstream.accountHits())
 		require.NotContains(t, recorder.Body.String(), "rate limited")
 	})
 }
