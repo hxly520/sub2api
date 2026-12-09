@@ -26,7 +26,7 @@
 - 合并前本地修正 commit `5266724dd` 不在发布 Tag 内；正式发布的 CI、校验和镜像均以不可变 Tag 所指 `7200eef85feebe1e4ea6ceb63de66165956b81de` 为准。
 - 同 Tag Release workflow `48307491447`：成功；quality/security gates、前后端及积分测试、各平台构建与 Release 发布全部通过。
 - Release `v0.2.28-52t.1` 已发布；GHCR 镜像及服务器缓存证据见下节。
-- 工作台同步图片修复 PR #8 已于 2026-12-09 合并，merge commit `e3232f3eb296962f56bbe8195f3b56000f354278`；主线镜像构建成功，但尚未拉取到生产服务器或替换容器。
+- 工作台同步图片修复 PR #8 已于 2026-12-09 合并，merge commit `e3232f3eb296962f56bbe8195f3b56000f354278`；主线镜像已拉取缓存到生产服务器，但未替换/重启工作台容器。
 - 用户手动切换 Sub2API、切换工作台候选镜像及生产业务验收：pending。
 
 
@@ -36,7 +36,7 @@
 - Release workflow `48307491447`：success。GHCR 引用：`ghcr.io/hxly520/sub2api:0.2.28-52t.1`；manifest digest `sha256:29299f85af468ab215fd567a1088e498d0dd6af77ac4efdc7410264515b24cda`；OCI revision `7200eef85feebe1e4ea6ceb63de66165956b81de`；OCI version `0.2.28-52t.1`。
 - 服务器仅执行 `docker pull ghcr.io/hxly520/sub2api:0.2.28-52t.1`，并核验本地 digest / revision / version 与 Release 一致。**没有**执行 Compose、重启、停止、重建或替换任何容器。
 - 拉取前后 Sub2API 运行容器均保持 `ghcr.io/hxly520/sub2api:0.2.24-52t.1`、healthy；工作台、积分、Postgres、Redis 容器引用和运行状态未变。拉取后根分区仍有约 13 GB 可用空间。
-- 工作台 PR #8 `https://github.com/hxly520/infinite-canvas/pull/8` 已合并，merge commit `e3232f3eb296962f56bbe8195f3b56000f354278`；workflow `48313194692` 成功，`latest` / `sha-e3232f3` 镜像 digest 为 `sha256:745b24083b85a69eedcdb53e61e3347a7b8626d1b24195580af7aef6445911a1`。该工作台镜像没有拉取到服务器，生产工作台容器仍为 `v0.16.0-52t.1`。
+- 工作台 PR #8 `https://github.com/hxly520/infinite-canvas/pull/8` 已合并，merge commit `e3232f3eb296962f56bbe8195f3b56000f354278`；workflow `48313194692` 成功，`latest` / `sha-e3232f3` 镜像 digest 为 `sha256:745b24083b85a69eedcdb53e61e3347a7b8626d1b24195580af7aef6445911a1`。该工作台镜像已仅拉取缓存到服务器，运行中的工作台容器仍为 `v0.16.0-52t.1`，未重启或替换。
 - 本次没有发送生产生图/视频请求；服务器未进行数据库、Redis、Nginx、配置、账户、余额或迁移数据写入。
 
 ## 迁移
