@@ -1,6 +1,6 @@
 # Sub2API v0.2.28-52t.1 升级交接
 
-日期：2026-12-08（Asia/Shanghai）。这是实施中的候选记录，不是生产已切换证明。
+更新日期：2026-12-09（Asia/Shanghai）。候选版本已发布并缓存到生产服务器；生产容器仍由用户手动切换，本文不代表已上线。
 
 ## 身份与范围
 
@@ -21,12 +21,23 @@
 
 ## 验证状态
 
-- 官方精确版本/Tag/Release 核验：completed。
-- 本地合并、媒体回官方及全局引用清理：in progress。
-- 本地前端/后端/积分/媒体 fixture：pending，以下只记新候选实际结果。
-- 隔离 PostgreSQL 迁移/事务/并发与历史Key隔离：pending。
-- PR、同Tag CI/安全、Release归档/GHCR、服务器镜像缓存：pending。
-- 用户人工切换、生产业务验收、工作台部署：pending。
+- 官方最新稳定版核验：官方仓库当前最新稳定 Release 为 `v0.2.28`（2026-12-07 发布）；本私有发布基于该版本。
+- Sub2API 兼容合并 PR #20：已于 2026-12-09 合并，merge commit `7200eef85feebe1e4ea6ceb63de66165956b81de`。
+- 合并前本地修正 commit `5266724dd` 不在发布 Tag 内；正式发布的 CI、校验和镜像均以不可变 Tag 所指 `7200eef85feebe1e4ea6ceb63de66165956b81de` 为准。
+- 同 Tag Release workflow `48307491447`：成功；quality/security gates、前后端及积分测试、各平台构建与 Release 发布全部通过。
+- Release `v0.2.28-52t.1` 已发布；GHCR 镜像及服务器缓存证据见下节。
+- 工作台同步图片修复已单独形成 PR #8；分支镜像构建成功，但未合并、未替换容器。
+- 用户手动切换 Sub2API、切换工作台候选镜像及生产业务验收：pending。
+
+
+## 发布与镜像缓存结果（2026-12-09）
+
+- Sub2API Release：`v0.2.28-52t.1`，Release 页面：https://github.com/hxly520/sub2api/releases/tag/v0.2.28-52t.1。
+- Release workflow `48307491447`：success。GHCR 引用：`ghcr.io/hxly520/sub2api:0.2.28-52t.1`；manifest digest `sha256:29299f85af468ab215fd567a1088e498d0dd6af77ac4efdc7410264515b24cda`；OCI revision `7200eef85feebe1e4ea6ceb63de66165956b81de`；OCI version `0.2.28-52t.1`。
+- 服务器仅执行 `docker pull ghcr.io/hxly520/sub2api:0.2.28-52t.1`，并核验本地 digest / revision / version 与 Release 一致。**没有**执行 Compose、重启、停止、重建或替换任何容器。
+- 拉取前后 Sub2API 运行容器均保持 `ghcr.io/hxly520/sub2api:0.2.24-52t.1`、healthy；工作台、积分、Postgres、Redis 容器引用和运行状态未变。拉取后根分区仍有约 13 GB 可用空间。
+- 工作台 PR #8 `https://github.com/hxly520/infinite-canvas/pull/8` 目标提交 `4907f7ac591bf80be41611b0f921ae28f5adbefb`；workflow `48311253865` 成功，候选镜像 `ghcr.io/hxly520/infinite-canvas:sha-4907f7a`，digest `sha256:6091f6d1a3fe8a6913db36f300e85048fbb041184d724dad743fdd35d67877a5`。该工作台镜像尚未拉取到生产服务器或切换容器。
+- 本次没有发送生产生图/视频请求；服务器未进行数据库、Redis、Nginx、配置、账户、余额或迁移数据写入。
 
 ## 迁移
 
