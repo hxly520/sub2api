@@ -1,11 +1,11 @@
 # Sub2API v0.2.29 兼容升级计划
 
 日期：2026-12-14  
-状态：用户已确认；兼容合并/验证进行中，未发布或切换生产。
+状态：兼容合并、验证、Release 和 GHCR 发布已完成；镜像已缓存到生产服务器，容器切换由维护者手动执行。
 
 ## 版本与源
 
-- 官方目标：`v0.2.29`，commit `b0d97176144fddc6e860a011bb43e10397650165`（官方 Release 标注为 Latest）。
+- 官方目标：`v0.2.29`，commit `b0d97176144fddc6e860a011bb43e10397650165`（截至 2026-12-14，GitHub 官方 Latest Release）。
 - 私有升级前端：`4085ae554`，其中 `origin/main` 为 `61519a73f`，额外提交只记录工作台镜像缓存证据，升级保留该历史。
 - 共同基线：官方 `v0.2.28` commit `aa5d53fe81509314f371d53e3b3aa6495ac88b00`；上一私有候选 Tag 为 `v0.2.28-52t.1`。
 - 候选分支：`codex/upgrade-v0.2.29-52t`；候选版本：`0.2.29-52t.1`。
@@ -47,7 +47,7 @@
 1. `git diff --check`、冲突标记扫描、版本/Tag一致性、迁移文件/checksum审计。
 2. 后端 `make test-unit`、`make test-integration`、静态检查/安全扫描；私有点位回归涵盖积分/签到、KeyingPay、TTFT、长上下文/倍率、48 KiB、246开关保留、194跳过及官方 GPT-6.3/服务档位计费。
 3. 前端 `pnpm install --frozen-lockfile`、`make test-frontend`、lint/typecheck/build；独立积分 Go 测试/vet 与隔离 PostgreSQL 集成。
-4. PR CI/安全门禁通过后，以保留 merge ancestry 的方式合入私有 `main`，再在精确合并提交创建不可变 annotated Tag `v0.2.29-52t.1`；full Release workflow 成功后核验归档、checksums、GHCR 多架构 digest 和 OCI revision。
-5. 镜像发布成功后仅提供 Sub2API 镜像供维护者手工替换。不得连接服务器执行 Compose、切换、迁移、重启或修改其他容器。
+4. **已完成：** PR #24 与 Release CI 全部通过；精确合并提交 `5de54a895889aa309376bdc19f27616fcfbb809c` 创建 annotated Tag `v0.2.29-52t.1`。Release workflow #49249441629 成功，checksums、GHCR 多架构 digest、OCI revision 已核验，详见 `RELEASE_V0_2_29_52T_1_CN.md`。
+5. **已完成：** 将精确版本镜像拉取缓存到生产服务器；仅执行 `docker pull`，前后容器 ID/镜像/状态不变。维护者仍需手动替换 Sub2API 容器；本任务未执行 Compose、迁移、重启或改动积分/工作台/数据库/Redis/Nginx 等其他容器。
 
 任何尚无本地输出或同 Tag CI 证据的项目均标记 `pending`；Release 不等于生产已切换。当前生产镜像未在本轮重新连接核验。
