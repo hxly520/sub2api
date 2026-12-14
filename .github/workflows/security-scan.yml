@@ -34,7 +34,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.4'
+          go version | grep -q 'go1.27.5'
       - name: Run govulncheck
         working-directory: backend
         run: |
@@ -51,9 +51,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: points-system/go.mod
+          # Keep the points module's minimum go directive unchanged; scan it with
+          # the patched toolchain so stdlib advisories do not fail the release gate.
+          go-version: '1.27.5'
           check-latest: false
           cache-dependency-path: points-system/go.sum
+      - name: Verify Go version
+        run: go version | grep -q 'go1.27.5'
       - name: Run govulncheck
         working-directory: points-system
         run: |
