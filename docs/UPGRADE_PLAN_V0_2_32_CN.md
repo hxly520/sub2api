@@ -53,6 +53,8 @@
 
 ## 5. 本轮阻断/待验证
 
+- 首次 PR 安全扫描发现前端依赖 axios 与 es-toolkit 两项 high advisory。已将 axios 锁定为 1.22.0，并将 es-toolkit 精确覆盖为 1.53.1；按 GitHub Advisory API 公布的修复版本处理。用 npm 官方 registry 做的本地 pnpm audit 当前不再报告这两项；剩余 xlsx high advisory 已有仓库审查例外，异常清单校验通过。新提交仍须重新通过 GitHub frontend-security。
+
 | 项目 | 当前状态 |
 | --- | --- |
 | 官方正式版本与目标 commit | 已核实为 v0.2.32 / `998890b2d8841464191cea06a297b27d39adb2f6` |

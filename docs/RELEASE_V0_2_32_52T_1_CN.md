@@ -24,6 +24,7 @@
 - 提链/额度卡保持已退役状态；历史迁移只读审计，运行时代码、入口和部署不恢复。
 - 图片/视频遵循 Sub2API 官方代码；独立 `infinite-canvas`、积分服务及其他容器均不在本次发布范围。
 - 私有在线更新器不能安装本私有版本：当前更新源为官方 `Wei-Shaw/sub2api`。本版本含迁移、Ent/前端变化，必须使用镜像/Compose 路径。
+- 首次 PR 安全扫描指出 axios/es-toolkit 两项 high advisory；候选依赖已升级/覆盖到 axios 1.22.0 与 es-toolkit 1.53.1，本地 audit exception checker 通过，需以更新提交的 GitHub security checks 作为最终证据。
 
 ## 记录模板（完成后更新）
 
