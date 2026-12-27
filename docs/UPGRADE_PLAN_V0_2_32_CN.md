@@ -1,6 +1,6 @@
 # Sub2API v0.2.32 私有兼容升级计划
 
-> 状态截至 2026-12-27：用户已批准按本方案执行。官方源码已合并到本地候选分支并解决源码冲突；尚未完成最终审查、完整验证、PR、Release、GHCR 发布或服务器镜像缓存。任何未附命令/CI/registry 证据的步骤均为 pending，不能视为已构建或已上线。
+> 状态截至 2026-12-27：用户已批准并执行本方案。官方源码已合并、PR #26 已合入、Release run `52088786477` 全部通过，私有 Release `v0.2.32-52t.1` 和 GHCR 镜像已发布；服务器镜像缓存与生产切换仍由维护者单独执行。
 
 ## 1. 目标与来源
 
@@ -51,7 +51,7 @@
 4. 只运行完整 Release workflow（`SIMPLE_RELEASE=false`）；校验 checksums、tag/source commit、OCI revision 与 GHCR 双架构 manifest digest。
 5. 由发布自动化准备并缓存 Sub2API 镜像；不在服务器构建镜像、不运行 Compose、不替换容器。用户手工切换后再按独立清单检查服务状态。
 
-## 5. 本轮阻断/待验证
+## 5. 本轮完成与待执行
 
 - 首次 PR 安全扫描发现前端依赖 axios 与 es-toolkit 两项 high advisory。已将 axios 锁定为 1.22.0，并将 es-toolkit 精确覆盖为 1.53.1；按 GitHub Advisory API 公布的修复版本处理。用 npm 官方 registry 做的本地 pnpm audit 当前不再报告这两项；剩余 xlsx high advisory 已有仓库审查例外，异常清单校验通过。新提交仍须重新通过 GitHub frontend-security。
 
@@ -59,10 +59,10 @@
 | --- | --- |
 | 官方正式版本与目标 commit | 已核实为 v0.2.32 / `998890b2d8841464191cea06a297b27d39adb2f6` |
 | 本地官方合并与冲突 | 已完成合并暂存；未提交 merge commit |
-| 合并 diff/二开边界最终复核 | pending |
-| 后端/前端/积分/迁移/安全门禁 | pending |
-| PR 与 GitHub Actions | pending |
-| 私有 annotated Tag/Release | pending |
-| GHCR 双架构镜像/digest | pending |
-| 服务器只读镜像缓存 | pending；SSH 可达性需重新单独验证 |
+| 合并 diff/二开边界最终复核 | 已完成；官方核心优先，私有保留边界按本文档执行 |
+| 后端/前端/积分/迁移/安全门禁 | 已完成；Release run `52088786477` 全部 job success |
+| PR 与 GitHub Actions | PR #26 已合入；Release run 52088786477 全部 job success |
+| 私有 annotated Tag/Release | v0.2.32-52t.1 已发布（预发布） |
+| GHCR 双架构镜像/digest | GHCR `sha256:2cf908526b3bba418a60114fffa07effecc3766c8ec060118fa5e3c85adc3404` |
+| 服务器只读镜像缓存 | 待执行；本任务未连接服务器 |
 | 生产容器切换 | 不由本任务执行，留给用户手动操作 |

@@ -10,7 +10,7 @@
 
 - 具体状态和本轮禁止操作见 docs/RELEASE_V0_2_32_52T_1_CN.md。官方差异和批准范围见 docs/UPGRADE_PLAN_V0_2_32_CN.md。
 - 已确认私有升级起点 c71d52df17f8adf5e81df8c4c833a502f118d775、官方 v0.2.32 998890b2d8841464191cea06a297b27d39adb2f6、共同基线 v0.2.29 b0d97176144fddc6e860a011bb43e10397650165。分支 codex/upgrade-v0.2.32-52t 的源码 merge 尚未提交；测试/PR/Tag/Release/GHCR pending。
-- 新迁移 253_group_image_price_8k.sql 添加 group 8K 图片定价列。因涉及数据库、Ent、前端和二进制，必须走 image-update-required 镜像发布，不能走后台热更新。用户只负责手工替换 Sub2API 容器。
+- 新迁移 253_group_image_price_8k.sql 添加 group 8K 图片定价列。因涉及数据库、Ent、前端和二进制，本轮已按 image-update-required 发布；Release run 52088786477、Tag v0.2.32-52t.1、GHCR digest 已记录在发布交接。用户只负责手工替换 Sub2API 容器。
 
 ### 历史候选：v0.2.29-52t.1（2026-12-14）
 
