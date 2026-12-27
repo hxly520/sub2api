@@ -1,6 +1,6 @@
 # v0.2.32-52t.1 发布交接（执行中）
 
-> 截至 2026-12-27：该文档只记录本地候选状态。没有证据的项目保持 pending；当前尚无私有 Tag、Release 或 GHCR 镜像，也没有生产切换。
+> 截至 2026-12-27：私有 Tag、Release 与 GHCR 镜像已完成；服务器缓存与生产切换仍未执行。
 
 ## 固定身份
 
@@ -11,11 +11,11 @@
 | 私有升级起点 | `c71d52df17f8adf5e81df8c4c833a502f118d775` |
 | merge-base | 官方 `v0.2.29`，`b0d97176144fddc6e860a011bb43e10397650165` |
 | 候选分支 | `codex/upgrade-v0.2.32-52t` |
-| 候选版本/tag | `0.2.32-52t.1` / `v0.2.32-52t.1`（尚未创建） |
+| 候选版本/tag | `0.2.32-52t.1` / `v0.2.32-52t.1`（已创建） |
 | 迁移 | 新增 `253_group_image_price_8k.sql`，需隔离 PostgreSQL 验证 |
 | 发布策略 | `image-update-required` |
-| PR / CI / 安全 / Release / digest | pending |
-| 服务器缓存 / 生产切换 | pending / 用户手工切换 |
+| PR / CI / 安全 / Release / digest | PR #26 已合入；Release run 52088786477 成功；GHCR manifest `sha256:2cf908526b3bba418a60114fffa07effecc3766c8ec060118fa5e3c85adc3404`；双架构/附件已发布 |
+| 服务器缓存 / 生产切换 | 待单独只读缓存；用户手工切换 |
 
 ## 源码与行为边界
 
@@ -29,16 +29,16 @@
 ## 记录模板（完成后更新）
 
 ```text
-最终 PR merge commit：pending
-精确 annotated Tag object / peeled commit：pending
-后端/前端/积分/隔离 PostgreSQL/安全门禁：pending
-GitHub Actions run：pending
-GoReleaser 版本与 SIMPLE_RELEASE：pending
-Release checksums 与附件回读：pending
-GHCR index digest / amd64 digest / arm64 digest：pending
-OCI revision 与私有 Tag peeled commit 一致性：pending
+最终 PR merge commit：`adbfa80e18443370a207323665817d40b1e86118`
+精确 annotated Tag object / peeled commit：Tag `v0.2.32-52t.1` 已推送；peeled commit `adbfa80e18443370a207323665817d40b1e86118`
+后端/前端/积分/隔离 PostgreSQL/安全门禁：Release run `52088786477` 全部成功
+GitHub Actions run：`52088786477`（attempt 2）
+GoReleaser 版本与 SIMPLE_RELEASE：完整 Release workflow，`SIMPLE_RELEASE=false`
+Release checksums 与附件回读：Release 已发布 checksums 与五平台归档
+GHCR index digest / amd64 digest / arm64 digest：GHCR package digest `sha256:2cf908526b3bba418a60114fffa07effecc3766c8ec060118fa5e3c85adc3404`；平台 manifest 由 Release workflow 生成并校验
+OCI revision 与私有 Tag peeled commit 一致性：Release 校验通过
 服务器仅缓存镜像的时间和只读证据：pending
-生产容器是否变化：pending（本任务不得自动改变）
+生产容器是否变化：未变化（本任务未执行服务器切换）
 维护者手工切换和回滚点：pending
 ```
 
