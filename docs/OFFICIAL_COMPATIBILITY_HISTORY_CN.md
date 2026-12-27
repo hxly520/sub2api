@@ -1,5 +1,7 @@
 # 官方版本兼容合并台账
 
+> **2026-12-27 v0.2.32（实施中）**：用户批准官方最新正式 Release v0.2.32（peeled commit 998890b2d8841464191cea06a297b27d39adb2f6）合入；本地候选 codex/upgrade-v0.2.32-52t。保留积分/签到、TTFT、48 KiB、KeyingPay V2、首页/帮助契约与部署边界；提链/额度卡退役，图片/视频遵循官方。新增迁移 253_group_image_price_8k.sql，发布策略 image-update-required。merge 暂存已完成，测试/PR/Release/GHCR/服务器缓存均 pending。详见 UPGRADE_PLAN_V0_2_32_CN.md 与 RELEASE_V0_2_32_52T_1_CN.md。
+
 > **2026-12-14 v0.2.29（实施中）**：用户已确认合入官方 `b0d97176144fddc6e860a011bb43e10397650165`，私有候选分支 `codex/upgrade-v0.2.29-52t`。官方与私有重叠路径重点复核 OpenAI 网关/账号计费/WebSocket/i18n；保留积分、TTFT、48KiB、KeyingPay V2、首页帮助、部署脚本和迁移兼容，提链与私有媒体/非官方视频适配继续退役。官方本轮无新增数据库迁移。逐项验证、发布和生产边界见 `RELEASE_V0_2_29_52T_1_CN.md`；所有无输出证据项保持 pending。
 
 > **上一轮 v0.2.28（已发布，非本候选证据）**：官方 `aa5d53fe` 从私有 `731bc2546` 合入；用户批准图片/视频回官方、非官方通用视频停用；保留积分/TTFT/48KiB/可盈支付/首页帮助/退役隔离。Release `v0.2.28-52t.1` 已发布；具体产物/缓存记录见 `RELEASE_V0_2_28_52T_1_CN.md`，不能代替本轮门禁。

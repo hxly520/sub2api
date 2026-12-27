@@ -11,6 +11,7 @@ Group=sub2api
 WorkingDirectory=/opt/sub2api
 ExecStart=/opt/sub2api/sub2api
 EnvironmentFile=-/etc/sub2api-update.env
+ExecReload=/bin/kill -USR2 $MAINPID
 Restart=always
 RestartSec=5
 StandardOutput=journal

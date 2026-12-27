@@ -1,16 +1,20 @@
 # 私有仓库接替入口
 
-> **2026-12-14 当前升级状态**：用户已确认将私有 `v0.2.28-52t.1` 主线升级到官方最新稳定版 `v0.2.29`（官方 commit `b0d97176144fddc6e860a011bb43e10397650165`）。候选分支 `codex/upgrade-v0.2.29-52t`，私有版本 `0.2.29-52t.1`；合并与兼容验证正在进行，不能视为已经发布或生产切换。完整范围、冲突处置、测试/Release 状态见 `docs/UPGRADE_PLAN_V0_2_29_CN.md` 与 `docs/RELEASE_V0_2_29_52T_1_CN.md`。网关、协议、计费、重试、缓存、账号调度冲突按官方实现；保留积分、TTFT、48KiB 保护、KeyingPay V2、首页/帮助、部署脚本和历史迁移兼容。
+> **2026-12-27 当前升级状态**：用户已确认将私有 v0.2.29-52t.1 主线升级到官方最新正式 Release v0.2.32（官方 commit 998890b2d8841464191cea06a297b27d39adb2f6）。候选分支 codex/upgrade-v0.2.32-52t、拟定私有版本 0.2.32-52t.1；本地源码合并已暂存并解决冲突，最终 diff/门禁/PR/Release/GHCR 均待验证，未发布、未缓存、未切换生产。完整范围与状态见 docs/UPGRADE_PLAN_V0_2_32_CN.md 与 docs/RELEASE_V0_2_32_52T_1_CN.md。官方网关、协议、计费、重试、缓存和调度优先；保留积分、TTFT、48 KiB、KeyingPay V2、首页/帮助与部署边界；提链/额度卡保持退役。
 
 本文件供后续自动化维护者和 AI 接替时使用。它只记录源码边界与验证规则，不存储生产密码、完整 API Key、数据库连接串、HMAC secret、GHCR PAT、GitHub token 或请求数据。真实生产状态以脱敏运维记录和服务器只读核验为准。
 
 > **候选移除范围**：提链/额度卡已从当前候选运行时代码、路由、页面和部署入口移除，生产是否已切换需独立核验。历史接口、账本及开放证据只用于审计。`194_link_cards.sql` 保留原文件和 checksum，迁移 runner 按完整文件名跳过。
 
-## 当前升级候选：v0.2.29-52t.1（2026-12-14，实施中）
+## 当前升级候选：v0.2.32-52t.1（2026-12-27，实施中）
 
-- 私有升级起点 `4085ae554`（基于私有 `origin/main` `61519a73f`，多一条记录工作台镜像缓存的文档提交）；官方 `v0.2.29` commit `b0d97176144fddc6e860a011bb43e10397650165`；共同基线为官方 `v0.2.28` `aa5d53fe81509314f371d53e3b3aa6495ac88b00`。候选分支 `codex/upgrade-v0.2.29-52t`，源码版本目标 `0.2.29-52t.1`。
-- 仅更新 Sub2API 源码/候选镜像；不替换积分或 `infinite-canvas` 工作台，不改生产数据库、Redis、Nginx 或其他容器。生产当前 Sub2API 镜像未在本轮重新核验。
-- 当前测试、PR、Release 和镜像状态见[本轮升级交接](docs/RELEASE_V0_2_29_52T_1_CN.md)。所有未取得命令输出/CI 证据的步骤均保持 `pending`。
+- 具体状态和本轮禁止操作见 docs/RELEASE_V0_2_32_52T_1_CN.md。官方差异和批准范围见 docs/UPGRADE_PLAN_V0_2_32_CN.md。
+- 已确认私有升级起点 c71d52df17f8adf5e81df8c4c833a502f118d775、官方 v0.2.32 998890b2d8841464191cea06a297b27d39adb2f6、共同基线 v0.2.29 b0d97176144fddc6e860a011bb43e10397650165。分支 codex/upgrade-v0.2.32-52t 的源码 merge 尚未提交；测试/PR/Tag/Release/GHCR pending。
+- 新迁移 253_group_image_price_8k.sql 添加 group 8K 图片定价列。因涉及数据库、Ent、前端和二进制，必须走 image-update-required 镜像发布，不能走后台热更新。用户只负责手工替换 Sub2API 容器。
+
+### 历史候选：v0.2.29-52t.1（2026-12-14）
+
+- 私有候选 0.2.29-52t.1 的历史范围见 docs/RELEASE_V0_2_29_52T_1_CN.md，不替代本轮 v0.2.32 门禁。
 
 ### 历史候选：v0.2.24-52t.1（2026-11-21，仅审计）
 
@@ -31,7 +35,7 @@
 2. `docs/PRIVATE_RELEASE_RUNBOOK_CN.md`：当前私有候选的测试、GitHub Actions、GHCR 和人工 Compose 流程。
 3. `docs/OFFICIAL_COMPATIBILITY_HISTORY_CN.md`：官方版本差异及证据状态。
 4. `docs/PRODUCTION_OPERATIONS_CN.md`：生产镜像、数据库、Redis、Nginx 和只读证据；不要以旧文档猜测运行态。
-5. `docs/LINK_CARDS_ACCEPTANCE_20260808_CN.md`、`docs/MEDIA_API_CN.md` 和 `points-system/README.md`：额度卡/旧媒体契约均为历史审计；当前媒体行为以本轮 v0.2.29 交接及官方实现为准，积分契约以积分文档为准。
+5. `docs/LINK_CARDS_ACCEPTANCE_20260808_CN.md`、`docs/MEDIA_API_CN.md` 和 `points-system/README.md`：额度卡/旧媒体契约均为历史审计；当前媒体行为以本轮 v0.2.32 交接及官方实现为准，积分契约以积分文档为准。
 
 ## 仓库与分支规则
 
