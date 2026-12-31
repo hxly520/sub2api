@@ -1,14 +1,17 @@
 # 52Token 发布与人工切换
 
-- 官方源：Wei-Shaw/sub2api；私有代码及镜像：hxly520/sub2api。当前候选 0.2.32-52t.2，生产旧版不因本清理分支或 PR 更新。
-- 精确基线：官方 v0.2.32。提交前检查核心数据库不变：
+- 官方源：Wei-Shaw/sub2api；私有代码及镜像：hxly520/sub2api。当前候选 0.2.32-52t.2；分支或 PR 不会变更生产镜像。
+- 每次明确记录官方 Tag 和提交；升级说明只列 [二开清单](PRIVATE_CUSTOMIZATION_CN.md) 的现行功能和本次实际变更。以下以官方 v0.2.32 为例，提交前检查核心数据库与官方一致：
 
       git diff --exit-code v0.2.32 -- backend/migrations backend/ent backend/internal/repository/migrations_runner.go
       git diff --check v0.2.32
 
-- 测试：官方 Go 单元/集成测试、前端类型检查/构建与依赖安全检查；重点验证可盈验签、回调去重、余额/退款、旧密钥隔离、上线前后支付订单和核心调用。真实 PostgreSQL 必须同时验证官方空库和已还原的生产备份；不得在生产账号上发起测试支付、图像任务或余额发放。
-- 发布：审批后用与 backend/cmd/server/VERSION 一致的 annotated Tag vX.Y.Z-52t.N；Release 工作流检验精确 Tag、CI、安全、OCI revision 和摘要。不要用在线二进制更新替换本次涉及模块退役的容器版本；保留既有 Compose 手动升级方式。
-- 生产：先完成 [数据库退役预检](DATABASE_RETIREMENT_CN.md)。仅由维护者用不可变 tag/digest 更换 Sub2API，不升级生图工作台、PostgreSQL、Redis 或 Nginx。使用当前生产 Compose 文件，不用仓库官方示例覆盖生产变量、挂载和已有配置。
+- 测试：官方 Go 单元/集成测试、前端类型检查/构建与依赖安全检查；验证可盈验签、回调去重、余额/退款、工作台生图及下载、首页和帮助页。真实 PostgreSQL 同时验证官方空库和已还原的生产备份，确认存量密钥隔离与普通结算均正常；生产仅做批准的只读核对和健康检查。
+- 发布：审批后使用与 `backend/cmd/server/VERSION` 一致的附注标签 `vX.Y.Z-52t.N`；Release 工作流检验精确 Tag、CI、安全、OCI revision 和摘要。私有版本只推精确版本标签，不更新 `latest` 或主、次版本别名。0.2.32-52t.2 使用 Compose 人工切换；后续按每个版本的构建及部署兼容性选用更新方式。
+- 生产：仅由维护者用不可变 tag/digest 更换 Sub2API，不升级生图工作台、PostgreSQL、Redis 或 Nginx。使用当前生产 Compose 文件，不用仓库官方示例覆盖生产变量、挂载和已有配置。
 - 静态首页和帮助页均由宿主 Nginx 提供，换镜像不会同步。独立审核并备份后，将 deploy/public-landing/index.html 和 deploy/public-help/index.html 分别原子替换到已有 document root，核对内容校验和、两页入口和两域名；不重启其他容器。
-- 数据库退役单独进行。没有离线恢复演练、依赖列表和双方对账，不执行生产 DDL。不要将发布 Tag、镜像生成、生产切换或数据库归档混为一个状态。
-- 回滚：归档/清理前使用上一个已核验镜像或 Compose；若曾停用余额发放，回滚时保持该组件隔离，禁止旧奖励重试。若已清理历史表或角色，不得直接让旧镜像加载缺失对象，按数据库手册审查恢复并隔离退役路由。
+- 回滚：先确认上一版镜像、Compose 和当前数据库兼容，保留线上新增交易，已经隔离的组件保持隔离。镜像发布、生产切换和数据归档应分别记录和审批。
+
+### 存量环境的一次性上线检查
+
+从旧生产版本首次切换到 0.2.32-52t.2 时，先查阅 [数据库预检与历史归档手册](DATABASE_RETIREMENT_CN.md)，按常规审批流程验证备份恢复、账务和隔离状态。这是一份一次性运维说明，不并入后续功能升级清单；数据库归档另行审批。

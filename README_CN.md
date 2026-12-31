@@ -876,4 +876,4 @@ Copyright (c) 2026 Wesley Liddick
 
 ## 52Token 二开
 
-仅维护可盈支付 V2、独立生图工作台接入和 52Token 首页/帮助。见[二开清单](docs/PRIVATE_CUSTOMIZATION_CN.md)、[发布手册](docs/PRIVATE_RELEASE_RUNBOOK_CN.md)和[数据库退役说明](docs/DATABASE_RETIREMENT_CN.md)。
+仅维护可盈支付 V2、独立生图工作台接入和 52Token 首页/帮助。见[二开清单](docs/PRIVATE_CUSTOMIZATION_CN.md)和[发布手册](docs/PRIVATE_RELEASE_RUNBOOK_CN.md)。
