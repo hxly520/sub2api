@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -472,6 +471,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
 		attemptCtx = compositePoolReasoningEffortContext(attemptCtx, c, schedAPIKey, account, body, false)
+		guard := smartRouteBeginForward(c)
 		if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
 				h.chatCompletionsStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured", streamStarted)
@@ -505,6 +505,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		} else {
 			result, err = h.gatewayService.ForwardAsChatCompletions(attemptCtx, c, account, forwardBody, parsedReq)
 		}
+		guard.finish(c, err, result != nil || delegatedResult != nil)
 		nonStreamDrain.noteForward(account, result, err)
 
 		if accountReleaseFunc != nil {
@@ -598,7 +599,6 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		if err != nil {
-			var failoverErr *service.UpstreamFailoverError
 			if !delegated && service.IsReasoningEffortPolicyDenied(err) {
 				respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
 					if streamStarted {
@@ -609,7 +609,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				})
 				return
 			}
-			if errors.As(err, &failoverErr) {
+			if failoverErr := smartRouteHandlerFailover(c, err, result != nil || delegatedResult != nil); failoverErr != nil {
 				if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
 					return

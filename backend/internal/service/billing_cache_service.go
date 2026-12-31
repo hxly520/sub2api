@@ -782,7 +782,7 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 		}
 	}
 
-	// RPM 限流：级联回落（Override → Group → User），放在最后以避免为注定失败的请求增加计数。
+	// 分组与用户 RPM 放在最后，以避免为注定失败的请求增加计数。
 	if err := s.checkRPM(ctx, user, group); err != nil {
 		return err
 	}
@@ -922,6 +922,24 @@ func (s *BillingCacheService) checkSimpleModeAPIKeyRateLimits(ctx context.Contex
 	return nil
 }
 
+type smartRouteRPMKey struct{}
+
+type smartRouteRPM struct {
+	mu             sync.Mutex
+	admittedUserID int64
+}
+
+// WithSmartRouteRPM 为一次智能路由请求创建独立的用户 RPM 准入记录。
+// 在分组尝试循环外调用一次；各候选仍独立校验分组 RPM 和其他计费限制。
+func WithSmartRouteRPM(ctx context.Context) context.Context {
+	return context.WithValue(ctx, smartRouteRPMKey{}, &smartRouteRPM{})
+}
+
+// isSmartRouteRequest recognizes the request scope, even when RPM limits are disabled.
+func isSmartRouteRequest(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(smartRouteRPMKey{}) != nil
+}
+
 // checkRPM 执行并行 RPM 限流，所有适用的限制同时生效，任一超限即拒绝：
 //
 //  1. (用户, 分组) rpm_override       — 最细粒度：管理员为特定用户在特定分组设定的专属限额。
@@ -989,6 +1007,15 @@ func (s *BillingCacheService) checkRPM(ctx context.Context, user *User, group *G
 
 	// ── 第二层：用户级全局硬上限（始终生效） ──
 	if user.RPMLimit > 0 {
+		// 同一请求切换分组时只复用已通过的用户准入；拒绝或 Redis 出错不记为通过。
+		scope, _ := ctx.Value(smartRouteRPMKey{}).(*smartRouteRPM)
+		if scope != nil {
+			scope.mu.Lock()
+			defer scope.mu.Unlock()
+			if user.ID > 0 && scope.admittedUserID == user.ID {
+				return nil
+			}
+		}
 		count, err := s.userRPMCache.IncrementUserRPM(ctx, user.ID)
 		if err != nil {
 			logger.LegacyPrintf(
@@ -1000,6 +1027,9 @@ func (s *BillingCacheService) checkRPM(ctx context.Context, user *User, group *G
 		}
 		if count > user.RPMLimit {
 			return ErrUserRPMExceeded
+		}
+		if scope != nil {
+			scope.admittedUserID = user.ID
 		}
 	}
 

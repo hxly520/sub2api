@@ -280,6 +280,48 @@ func TestBillingCacheService_CheckRPM_SnapshotForAnotherGroupStillLooksUp(t *tes
 	require.EqualValues(t, 0, atomic.LoadInt32(&cache.userGroupCalls), "DB override=0 应跳过分组计数")
 }
 
+func TestCheckBillingEligibility_SmartRouteRPMCountsOneUserAndEachGroup(t *testing.T) {
+	rpm := &userRPMCacheStub{userCounts: []int{1, 2}, userGroupCounts: []int{1, 1, 2}}
+	override := 1
+	repo := &rpmOverrideRepoStub{override: &override}
+	balance := &balanceEligibilityCacheStub{balance: 1}
+	svc := NewBillingCacheService(balance, nil, nil, nil, rpm, repo, &config.Config{}, nil)
+	t.Cleanup(svc.Stop)
+
+	user := &User{ID: 1, RPMLimit: 1, UserGroupRPMOverrideGroupID: 10}
+	check := func(ctx context.Context, groupID int64) error {
+		group := &Group{ID: groupID, RPMLimit: 10}
+		key := &APIKey{ID: 2, UserID: user.ID, User: user, GroupID: &group.ID, Group: group}
+		return svc.CheckBillingEligibility(ctx, user, key, group, nil, "")
+	}
+	ctx := WithSmartRouteRPM(context.Background())
+	require.NoError(t, check(ctx, 10))
+	require.NoError(t, check(ctx, 11), "切换分组不得再次消耗用户 RPM")
+	require.ErrorIs(t, check(ctx, 12), ErrGroupRPMExceeded, "必须校验备用组专属 RPM")
+	require.EqualValues(t, 1, atomic.LoadInt32(&rpm.userCalls))
+	require.EqualValues(t, 3, atomic.LoadInt32(&rpm.userGroupCalls))
+	require.EqualValues(t, 2, atomic.LoadInt32(&repo.calls), "仅主组命中鉴权快照")
+
+	balance.balance = 0
+	require.ErrorIs(t, check(ctx, 13), ErrInsufficientBalance, "切组时仍需检查余额")
+	balance.balance = 1
+	require.ErrorIs(t, check(WithSmartRouteRPM(context.Background()), 10), ErrUserRPMExceeded)
+	require.EqualValues(t, 2, atomic.LoadInt32(&rpm.userCalls))
+}
+
+func TestBillingCacheService_CheckRPM_SmartRouteRequiresSuccessfulAdmissionForSameUser(t *testing.T) {
+	rpm := &userRPMCacheStub{userErr: errors.New("redis unavailable"), userCounts: []int{0, 2, 1, 2}}
+	svc := newBillingServiceForRPM(t, rpm, nil)
+	ctx := WithSmartRouteRPM(context.Background())
+	user := &User{ID: 1, RPMLimit: 1}
+	require.NoError(t, svc.checkRPM(ctx, user, nil), "Redis 出错仍 fail-open")
+	rpm.userErr = nil
+	require.ErrorIs(t, svc.checkRPM(ctx, user, nil), ErrUserRPMExceeded)
+	require.NoError(t, svc.checkRPM(ctx, user, nil))
+	require.ErrorIs(t, svc.checkRPM(ctx, &User{ID: 2, RPMLimit: 1}, nil), ErrUserRPMExceeded)
+	require.EqualValues(t, 4, atomic.LoadInt32(&rpm.userCalls))
+}
+
 func TestAPIKeyAuthSnapshotRecordsResolvedRPMOverrideGroup(t *testing.T) {
 	groupID := int64(10)
 	newKey := func() *APIKey {

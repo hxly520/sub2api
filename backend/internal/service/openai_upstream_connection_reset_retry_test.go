@@ -160,6 +160,39 @@ func TestOpenAIForwardRetriesTransportConnectionResetBeforeResponseHeaders(t *te
 	require.Contains(t, rec.Body.String(), "response.completed")
 }
 
+// 智能路由下即使客户端还没有收到任何字节，也不能据此断定上游未执行推理。
+func TestOpenAIForwardSmartRouteDoesNotRetryConnectionResetBeforeOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		response *http.Response
+	}{
+		{name: "transport_reset", err: syscall.ECONNRESET},
+		{name: "transport_eof", err: io.ErrUnexpectedEOF},
+		{name: "stream_reset_after_200", response: openAIResetRetryStreamResponse("rid-reset", &openAIStreamReadThenErrorCloser{
+			reader: strings.NewReader(""), err: syscall.ECONNRESET,
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &openAIResetRetryUpstream{
+				errors: []error{tc.err},
+				responses: []*http.Response{
+					tc.response,
+					openAIResetRetryStreamResponse("rid-unexpected", io.NopCloser(strings.NewReader(openAIResetRetryCompletedStream))),
+				},
+			}
+			c, rec, body, svc := newOpenAIResetRetryForward(t, upstream, WithSmartRouteRPM(t.Context()))
+
+			result, err := svc.Forward(c.Request.Context(), c, newOpenAIResetRetryAccount(), body)
+
+			require.Len(t, upstream.requests, 1, "do not resubmit a potentially billable request")
+			require.Error(t, err)
+			require.Nil(t, result)
+			require.NotContains(t, rec.Body.String(), "recovered")
+		})
+	}
+}
+
 // 重放本身再次被重置：整个请求只多试一次，随后按原错误返回 failover。
 func TestOpenAIForwardRetriesConnectionResetOnlyOnce(t *testing.T) {
 	gin.SetMode(gin.TestMode)

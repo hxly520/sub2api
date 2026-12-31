@@ -151,7 +151,7 @@ export default {
     fallbackGroupsLabel: 'Fallback groups (optional)',
     fallbackGroupsAdd: 'Add a fallback group',
     fallbackGroupsEmpty: 'No fallback groups selected',
-    fallbackGroupsHint: 'When the primary group is unavailable, requests try these groups in order and are billed using the group actually used. Up to 4; balance-billed groups only. Image, video, audio, and other media requests do not use this route.',
+    fallbackGroupsHint: 'Add up to 4 balance-billed groups. The serving group’s rates apply. Text Chat Completions and Responses, including streams, try groups in order only before output and only if the request was clearly not accepted. No cross-group retries for uncertain outcomes, continuations, or media.',
     fallbackGroupsNeedStandard: 'When fallbacks are configured, the primary and fallback groups must all be balance-billed groups. Change the primary group or remove the fallbacks.',
     fallbackGroupsCleared: 'The primary group is not an active balance-billed group, so the fallback groups were cleared.',
     fallbackGroupMoveUp: 'Move fallback group up',

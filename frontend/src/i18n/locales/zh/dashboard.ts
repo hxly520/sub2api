@@ -151,7 +151,7 @@ export default {
     fallbackGroupsLabel: '备用分组（可选）',
     fallbackGroupsAdd: '添加备用分组',
     fallbackGroupsEmpty: '未设置备用分组',
-    fallbackGroupsHint: '主分组不可用时按顺序自动切换，按实际使用分组计费。最多 4 个；仅支持按余额计费的分组，图片、视频、音频等媒体请求不使用此路由。',
+    fallbackGroupsHint: '最多添加 4 个按余额计费的分组，费用按实际使用的分组结算。Chat Completions 和 Responses 文本请求（含流式）仅在响应发出前确认未受理时按顺序切换。结果不明、续接或媒体请求不跨组重试。',
     fallbackGroupsNeedStandard: '设置备用分组时，主分组和备用分组都必须是按余额计费的分组。请先更换主分组，或移除备用分组。',
     fallbackGroupsCleared: '主分组不是启用的按量分组，已清空备用分组。',
     fallbackGroupMoveUp: '上移备用分组',
