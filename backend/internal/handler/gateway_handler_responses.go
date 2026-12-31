@@ -593,6 +593,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			if isPoolAttempt {
 				quotaPlatform = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
 			}
+			c.Set(smartRouteUsageSubmittedContextKey, true)
 			h.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
 				Result:             delegatedResult,
 				APIKey:             apiKey,
@@ -629,6 +630,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				service.RequestedReasoningEffortFromContextForModels(c.Request.Context(), result.UpstreamModel, result.Model),
 			)
 			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
+			c.Set(smartRouteUsageSubmittedContextKey, true)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 					Result:             result,

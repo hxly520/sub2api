@@ -44,6 +44,9 @@ func (APIKey) Fields() []ent.Field {
 		field.Int64("group_id").
 			Optional().
 			Nillable(),
+		field.JSON("fallback_group_ids", []int64{}).
+			Optional().
+			Comment("Ordered API-key fallback groups; only standard balance-billed groups are allowed"),
 		field.String("status").
 			MaxLen(20).
 			Default(domain.StatusActive),

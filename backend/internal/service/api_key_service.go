@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -74,11 +75,12 @@ const (
 // 若编辑 Key 时无条件整行回写，并发累计的配额与限流计数就会被旧快照覆盖。
 // 因此调用方必须显式声明要改的列。
 type APIKeyUpdateFields struct {
-	Name      bool
-	Status    bool
-	Quota     bool
-	GroupID   bool
-	ExpiresAt bool
+	Name             bool
+	Status           bool
+	Quota            bool
+	GroupID          bool
+	FallbackGroupIDs bool
+	ExpiresAt        bool
 	// QuotaUsed 仅供"重置配额用量"路径声明；常规计费走 IncrementQuotaUsed。
 	QuotaUsed bool
 	// RateLimits 覆盖 rate_limit_5h / _1d / _7d 三个阈值。
@@ -224,11 +226,12 @@ type APIKeyAuthCacheInvalidator interface {
 
 // CreateAPIKeyRequest 创建API Key请求
 type CreateAPIKeyRequest struct {
-	Name        string   `json:"name"`
-	GroupID     *int64   `json:"group_id"`
-	CustomKey   *string  `json:"custom_key"`   // 可选的自定义key
-	IPWhitelist []string `json:"ip_whitelist"` // IP 白名单
-	IPBlacklist []string `json:"ip_blacklist"` // IP 黑名单
+	Name             string   `json:"name"`
+	GroupID          *int64   `json:"group_id"`
+	FallbackGroupIDs []int64  `json:"fallback_group_ids"`
+	CustomKey        *string  `json:"custom_key"`   // 可选的自定义key
+	IPWhitelist      []string `json:"ip_whitelist"` // IP 白名单
+	IPBlacklist      []string `json:"ip_blacklist"` // IP 黑名单
 
 	// Quota fields
 	Quota         float64 `json:"quota"`           // Quota limit in USD (0 = unlimited)
@@ -242,11 +245,12 @@ type CreateAPIKeyRequest struct {
 
 // UpdateAPIKeyRequest 更新API Key请求
 type UpdateAPIKeyRequest struct {
-	Name        *string   `json:"name"`
-	GroupID     *int64    `json:"group_id"`
-	Status      *string   `json:"status"`
-	IPWhitelist *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
-	IPBlacklist *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
+	Name             *string   `json:"name"`
+	GroupID          *int64    `json:"group_id"`
+	FallbackGroupIDs *[]int64  `json:"fallback_group_ids"`
+	Status           *string   `json:"status"`
+	IPWhitelist      *[]string `json:"ip_whitelist"` // IP 白名单（nil 不修改，空数组清空）
+	IPBlacklist      *[]string `json:"ip_blacklist"` // IP 黑名单（nil 不修改，空数组清空）
 
 	// Quota fields
 	Quota           *float64   `json:"quota"`       // Quota limit in USD (nil = no change, 0 = unlimited)
@@ -287,6 +291,30 @@ func validateUpdateAPIKeyRequest(req UpdateAPIKeyRequest) error {
 				return err
 			}
 		}
+	}
+	if req.FallbackGroupIDs != nil {
+		if err := validateFallbackGroupIDList(*req.FallbackGroupIDs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const maxAPIKeyFallbackGroups = 4
+
+func validateFallbackGroupIDList(ids []int64) error {
+	if len(ids) > maxAPIKeyFallbackGroups {
+		return infraerrors.BadRequest("API_KEY_FALLBACK_GROUPS_INVALID", "an API key can have at most four fallback groups")
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return infraerrors.BadRequest("API_KEY_FALLBACK_GROUPS_INVALID", "fallback group IDs must be positive")
+		}
+		if _, ok := seen[id]; ok {
+			return infraerrors.BadRequest("API_KEY_FALLBACK_GROUPS_INVALID", "fallback group IDs must be unique")
+		}
+		seen[id] = struct{}{}
 	}
 	return nil
 }
@@ -500,9 +528,50 @@ func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group 
 	return user.CanBindGroup(group.ID, group.IsExclusive)
 }
 
+// validateAPIKeyFallbackBindings applies the opt-in failover restrictions.
+// Existing keys with no configured fallbacks retain their historical group
+// semantics (including subscription groups); only keys that enable this feature
+// are constrained to active, standard balance-billed groups.
+func (s *APIKeyService) validateAPIKeyFallbackBindings(ctx context.Context, user *User, primaryGroupID *int64, fallbackGroupIDs []int64) error {
+	if len(fallbackGroupIDs) == 0 {
+		return nil
+	}
+	if err := validateFallbackGroupIDList(fallbackGroupIDs); err != nil {
+		return err
+	}
+	if user == nil || primaryGroupID == nil || *primaryGroupID <= 0 {
+		return infraerrors.BadRequest("API_KEY_FALLBACK_GROUPS_INVALID", "a primary group is required when fallback groups are configured")
+	}
+
+	allGroupIDs := make([]int64, 0, len(fallbackGroupIDs)+1)
+	allGroupIDs = append(allGroupIDs, *primaryGroupID)
+	allGroupIDs = append(allGroupIDs, fallbackGroupIDs...)
+	seen := make(map[int64]struct{}, len(allGroupIDs))
+	for _, groupID := range allGroupIDs {
+		if _, duplicate := seen[groupID]; duplicate {
+			return infraerrors.BadRequest("API_KEY_FALLBACK_GROUPS_INVALID", "the primary group and fallback groups must be different")
+		}
+		seen[groupID] = struct{}{}
+		group, err := s.groupRepo.GetByID(ctx, groupID)
+		if err != nil {
+			return fmt.Errorf("get fallback group %d: %w", groupID, err)
+		}
+		if !group.IsActive() || group.SubscriptionType != domain.SubscriptionTypeStandard {
+			return infraerrors.BadRequest("API_KEY_FALLBACK_GROUPS_INVALID", "primary and fallback groups must be active standard balance-billed groups")
+		}
+		if !s.canUserBindGroup(ctx, user, group) {
+			return ErrGroupNotAllowed
+		}
+	}
+	return nil
+}
+
 // Create 创建API Key
 func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIKeyRequest) (*APIKey, error) {
 	if err := validateCreateAPIKeyRequest(req); err != nil {
+		return nil, err
+	}
+	if err := validateFallbackGroupIDList(req.FallbackGroupIDs); err != nil {
 		return nil, err
 	}
 	// 验证用户存在
@@ -536,6 +605,9 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		if !s.canUserBindGroup(ctx, user, group) {
 			return nil, ErrGroupNotAllowed
 		}
+	}
+	if err := s.validateAPIKeyFallbackBindings(ctx, user, req.GroupID, req.FallbackGroupIDs); err != nil {
+		return nil, err
 	}
 
 	var key string
@@ -584,18 +656,19 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 
 	// 创建API Key记录
 	apiKey := &APIKey{
-		UserID:      userID,
-		Key:         key,
-		Name:        html.EscapeString(req.Name),
-		GroupID:     req.GroupID,
-		Status:      StatusActive,
-		IPWhitelist: req.IPWhitelist,
-		IPBlacklist: req.IPBlacklist,
-		Quota:       req.Quota,
-		QuotaUsed:   0,
-		RateLimit5h: req.RateLimit5h,
-		RateLimit1d: req.RateLimit1d,
-		RateLimit7d: req.RateLimit7d,
+		UserID:           userID,
+		Key:              key,
+		Name:             html.EscapeString(req.Name),
+		GroupID:          req.GroupID,
+		FallbackGroupIDs: append([]int64(nil), req.FallbackGroupIDs...),
+		Status:           StatusActive,
+		IPWhitelist:      req.IPWhitelist,
+		IPBlacklist:      req.IPBlacklist,
+		Quota:            req.Quota,
+		QuotaUsed:        0,
+		RateLimit5h:      req.RateLimit5h,
+		RateLimit1d:      req.RateLimit1d,
+		RateLimit7d:      req.RateLimit7d,
 	}
 
 	// Set expiration time if specified
@@ -827,6 +900,10 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		return nil, ErrInsufficientPerms
 	}
 
+	if req.FallbackGroupIDs != nil {
+		apiKey.FallbackGroupIDs = append([]int64(nil), (*req.FallbackGroupIDs)...)
+	}
+
 	// 验证 IP 白名单格式
 	if req.IPWhitelist != nil && len(*req.IPWhitelist) > 0 {
 		if invalid := ip.ValidateIPPatterns(*req.IPWhitelist); len(invalid) > 0 {
@@ -872,6 +949,18 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 
 		apiKey.GroupID = req.GroupID
 		fields.GroupID = true
+	}
+	if req.FallbackGroupIDs != nil {
+		fields.FallbackGroupIDs = true
+	}
+	if (req.FallbackGroupIDs != nil || req.GroupID != nil) && len(apiKey.FallbackGroupIDs) > 0 {
+		user, err := s.userRepo.GetByID(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("get user: %w", err)
+		}
+		if err := s.validateAPIKeyFallbackBindings(ctx, user, apiKey.GroupID, apiKey.FallbackGroupIDs); err != nil {
+			return nil, err
+		}
 	}
 
 	if req.Status != nil {

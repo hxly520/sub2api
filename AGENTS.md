@@ -1,6 +1,6 @@
 # Sub2API 私有维护入口
 
-主线跟随 [官方仓库](https://github.com/Wei-Shaw/sub2api)，当前候选 0.2.32-52t.2 对应官方 v0.2.32（998890b2d8841464191cea06a297b27d39adb2f6）。版本文件、分支或 CI 通过不等于已发布或已上线。
+主线跟随 [官方仓库](https://github.com/Wei-Shaw/sub2api)，当前发布候选 0.2.34-52t.2 基于官方 v0.2.34，并增加用户 API Key 智能路由。版本文件、分支或 CI 通过不等于已发布或已上线。
 
 现行功能范围见 [二开清单](docs/PRIVATE_CUSTOMIZATION_CN.md)，发布见 [上线手册](docs/PRIVATE_RELEASE_RUNBOOK_CN.md)。后续升级说明只列现行保留项与本次变更；历史资料按实际运维需要查阅。
 

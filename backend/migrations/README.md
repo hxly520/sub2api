@@ -118,6 +118,15 @@ touch migrations/018_your_new_change.sql
 - **Runner**: `internal/repository/migrations_runner.go`
 - **Auto-run**: Migrations run automatically on service startup
 
+### 256 — API-key fallback groups
+
+`256_api_key_fallback_groups.sql` adds an ordered JSONB list of up to four
+fallback group IDs to `api_keys`. The default is an empty list, so existing
+keys and fresh databases without configured fallbacks keep the single-group
+behavior. Service validation additionally requires an opted-in key's primary
+and fallback groups to be active, user-authorized, standard balance-billed
+groups; media endpoints do not consume this list.
+
 ## Best Practices
 
 1. **Keep migrations small and focused**
