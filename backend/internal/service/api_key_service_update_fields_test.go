@@ -71,6 +71,11 @@ func TestAPIKeyUpdate_OnlyDeclaresRequestedColumns(t *testing.T) {
 			req:  UpdateAPIKeyRequest{IPWhitelist: &whitelist},
 			want: APIKeyUpdateFields{IPRules: true},
 		},
+		{
+			name: "explicitly clear fallback groups",
+			req:  UpdateAPIKeyRequest{FallbackGroupIDs: func() *[]int64 { v := []int64{}; return &v }()},
+			want: APIKeyUpdateFields{FallbackGroupIDs: true},
+		},
 	}
 
 	for _, tt := range tests {

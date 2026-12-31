@@ -241,10 +241,10 @@ func RegisterGatewayRoutes(
 		gateway.DELETE("/files/:file_id", h.OpenAIGateway.DeleteVideoFile)
 		// OpenAI Responses API: auto-route based on group platform
 		gateway.POST("/responses", func(c *gin.Context) {
-			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.Responses, h.Gateway.Responses)
+			dispatchOpenAICompatibleGatewayWithSmartRouting(c, h, h.OpenAIGateway.Responses, h.Gateway.Responses)
 		})
 		gateway.POST("/responses/*subpath", guardResponsesSubpath(func(c *gin.Context) {
-			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.Responses, h.Gateway.Responses)
+			dispatchOpenAICompatibleGatewayWithSmartRouting(c, h, h.OpenAIGateway.Responses, h.Gateway.Responses)
 		}))
 		gateway.POST("/alpha/search", h.OpenAIGateway.AlphaSearch)
 		gateway.GET("/responses", func(c *gin.Context) {
@@ -252,7 +252,7 @@ func RegisterGatewayRoutes(
 		})
 		// OpenAI Chat Completions API: auto-route based on group platform
 		gateway.POST("/chat/completions", func(c *gin.Context) {
-			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
+			dispatchOpenAICompatibleGatewayWithSmartRouting(c, h, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
 		})
 		gateway.POST("/embeddings", func(c *gin.Context) {
 			if !isOpenAIOnlyEndpointGatewayPlatform(c) {
@@ -378,7 +378,7 @@ func RegisterGatewayRoutes(
 
 	// OpenAI Responses API（不带v1前缀的别名）— auto-route based on group platform
 	responsesHandler := func(c *gin.Context) {
-		dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.Responses, h.Gateway.Responses)
+		dispatchOpenAICompatibleGatewayWithSmartRouting(c, h, h.OpenAIGateway.Responses, h.Gateway.Responses)
 	}
 	// 根路径别名共用中间件链：白名单准入在 apiKeyAuth 之后、compositeTarget
 	// 之前，避免逐条路由手工维护链导致漏挂。
@@ -416,7 +416,7 @@ func RegisterGatewayRoutes(
 	}
 	// OpenAI Chat Completions API（不带v1前缀的别名）— auto-route based on group platform
 	rootRoute(http.MethodPost, "/chat/completions", bodyLimit, func(c *gin.Context) {
-		dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
+		dispatchOpenAICompatibleGatewayWithSmartRouting(c, h, h.OpenAIGateway.ChatCompletions, h.Gateway.ChatCompletions)
 	})
 	rootRoute(http.MethodPost, "/embeddings", textBodyLimit, func(c *gin.Context) {
 		if !isOpenAIOnlyEndpointGatewayPlatform(c) {
@@ -642,6 +642,15 @@ func dispatchOpenAICompatibleGateway(c *gin.Context, openAIHandler, genericHandl
 		return
 	}
 	genericHandler(c)
+}
+
+// dispatchOpenAICompatibleGatewayWithSmartRouting applies API-key fallback
+// routing before the normal platform dispatcher. Each candidate is then sent
+// through its native OpenAI or generic handler, preserving official behavior.
+func dispatchOpenAICompatibleGatewayWithSmartRouting(c *gin.Context, h *handler.Handlers, openAIHandler, genericHandler gin.HandlerFunc) {
+	h.Gateway.WithAPIKeySmartRouting(c, func() {
+		dispatchOpenAICompatibleGateway(c, openAIHandler, genericHandler)
+	})
 }
 
 // dispatchOpenAICompatibleCountTokens 沿用 count_tokens 的既有语义：openai 与

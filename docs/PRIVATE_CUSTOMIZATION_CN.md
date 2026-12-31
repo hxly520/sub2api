@@ -7,6 +7,7 @@
 | 可盈支付 V2 | backend/internal/payment/provider/keyingpay.go 及最小的 provider 注册、支付回调、订单快照/恢复和后台配置。复用官方订单、支付通道、充值余额与审计表；不改官方表结构或通用支付账务模型。必须覆盖支付回调验签、重复通知幂等、实付与入账、退款和查单。见 [通道说明](../deploy/KEYINGPAY_V2.md)。 |
 | 独立生图工作台 | infinite-canvas 独立仓库和容器；同源通过 image.52token.org 使用 Sub2API 官方同步图片生成、编辑接口。回测生成、预览和下载；Sub2API 升级不更换工作台容器。 |
 | 52Token 首页与帮助 | deploy/public-landing/、deploy/public-help/ 和对应 Nginx include；SPA 首页 frontend/src/views/HomeView.vue，静态页读取最小的站点 Logo 图片端点。不改登录后的常规管理导航。静态页在宿主单独发布，更新 Sub2API 镜像不会替换线上 /help/。 |
+| 用户 API Key 智能路由（本地开发，待验收/上线） | 每把 Key 可配置最多 4 个有序备用标准按量组；当前已接入非流式 Chat/普通 Responses 的安全失败切换、分组+模型冷却恢复和动态分组校验。流式、图片/视频/音频/embeddings 等不走此路由；最终成功请求沿用实际分组原生映射与计费，目标是只结算一次。尚未构建、部署或生产验收。详见 [智能路由开发规格](API_KEY_SMART_ROUTING_CN.md)。 |
 
 ## 后续版本升级
 

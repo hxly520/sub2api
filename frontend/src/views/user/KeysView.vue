@@ -591,6 +591,91 @@
           </Select>
         </div>
 
+        <section class="space-y-3 rounded-xl border border-gray-200 bg-gray-50/70 p-4 dark:border-dark-600 dark:bg-dark-800/50" aria-labelledby="key-fallback-groups-label">
+          <div class="flex items-center justify-between gap-3">
+            <label id="key-fallback-groups-label" class="input-label mb-0">{{ t('keys.fallbackGroupsLabel') }}</label>
+            <span class="shrink-0 text-xs tabular-nums text-gray-500 dark:text-gray-400">
+              {{ formData.fallback_group_ids.length }}/4
+            </span>
+          </div>
+
+          <ol v-if="formData.fallback_group_ids.length" class="space-y-2" aria-live="polite">
+            <li
+              v-for="(groupId, index) in formData.fallback_group_ids"
+              :key="groupId"
+              class="flex min-w-0 items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 dark:border-dark-600 dark:bg-dark-800"
+            >
+              <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary-50 text-xs font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">
+                {{ index + 1 }}
+              </span>
+              <span class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-100">
+                {{ fallbackGroupName(groupId) }}
+              </span>
+              <button
+                type="button"
+                class="rounded-md px-2 py-1 text-sm text-gray-500 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-35 dark:text-gray-300 dark:hover:bg-dark-700"
+                :disabled="index === 0"
+                :aria-label="t('keys.fallbackGroupMoveUp')"
+                @click="moveFallbackGroup(index, -1)"
+              >↑</button>
+              <button
+                type="button"
+                class="rounded-md px-2 py-1 text-sm text-gray-500 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-35 dark:text-gray-300 dark:hover:bg-dark-700"
+                :disabled="index === formData.fallback_group_ids.length - 1"
+                :aria-label="t('keys.fallbackGroupMoveDown')"
+                @click="moveFallbackGroup(index, 1)"
+              >↓</button>
+              <button
+                type="button"
+                class="rounded-md px-2 py-1 text-sm text-gray-500 hover:bg-red-50 hover:text-red-600 dark:text-gray-300 dark:hover:bg-red-500/10 dark:hover:text-red-300"
+                :aria-label="t('keys.fallbackGroupRemove')"
+                @click="removeFallbackGroup(groupId)"
+              >×</button>
+            </li>
+          </ol>
+          <p v-else class="rounded-lg border border-dashed border-gray-300 px-3 py-2 text-sm text-gray-500 dark:border-dark-600 dark:text-gray-400">
+            {{ t('keys.fallbackGroupsEmpty') }}
+          </p>
+
+          <Select
+            v-model="fallbackGroupToAdd"
+            :options="availableFallbackGroupOptions"
+            :placeholder="t('keys.fallbackGroupsAdd')"
+            :empty-text="t('common.noGroupsAvailable')"
+            :searchable="true"
+            :search-placeholder="t('keys.searchGroup')"
+            :disabled="formData.fallback_group_ids.length >= 4 || !mainGroupCanUseFallbacks"
+            :aria-label="t('keys.fallbackGroupsAdd')"
+          >
+            <template #selected="{ option }">
+              <span v-if="option" class="truncate">{{ (option as unknown as GroupOption).label }}</span>
+              <span v-else class="text-gray-400">{{ t('keys.fallbackGroupsAdd') }}</span>
+            </template>
+            <template #option="{ option, selected }">
+              <GroupOptionItem
+                :name="(option as unknown as GroupOption).label"
+                :platform="(option as unknown as GroupOption).platform"
+                :subscription-type="(option as unknown as GroupOption).subscriptionType"
+                :rate-multiplier="(option as unknown as GroupOption).rate"
+                :user-rate-multiplier="(option as unknown as GroupOption).userRate"
+                :peak-rate-enabled="(option as unknown as GroupOption).peakRateEnabled"
+                :peak-start="(option as unknown as GroupOption).peakStart"
+                :peak-end="(option as unknown as GroupOption).peakEnd"
+                :peak-rate-multiplier="(option as unknown as GroupOption).peakRateMultiplier"
+                :description="(option as unknown as GroupOption).description"
+                :selected="selected"
+              />
+            </template>
+          </Select>
+          <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('keys.fallbackGroupsHint') }}</p>
+          <p v-if="formData.fallback_group_ids.length && !mainGroupCanUseFallbacks" class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200" role="alert">
+            {{ t('keys.fallbackGroupsNeedStandard') }}
+          </p>
+          <p v-else-if="fallbackNotice" class="text-xs text-amber-700 dark:text-amber-300" role="status">
+            {{ fallbackNotice }}
+          </p>
+        </section>
+
         <!-- Custom Key Section (only for create) -->
         <div v-if="!showEditModal" class="space-y-3">
           <div class="flex items-center justify-between">
@@ -1456,6 +1541,7 @@ const setGroupButtonRef = (keyId: number, el: Element | ComponentPublicInstance 
 const formData = ref({
   name: '',
   group_id: null as number | null,
+  fallback_group_ids: [] as number[],
   status: 'active' as 'active' | 'inactive',
   use_custom_key: false,
   custom_key: '',
@@ -1474,6 +1560,9 @@ const formData = ref({
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
   expiration_date: ''
 })
+
+const fallbackGroupToAdd = ref<number | null>(null)
+const fallbackNotice = ref('')
 
 // 自定义Key验证
 const customKeyError = computed(() => {
@@ -1562,6 +1651,66 @@ const formGroupOptions = computed(() => showEditModal.value
   ? groupOptions.value
   : groupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)
 )
+
+const mainGroupCanUseFallbacks = computed(() => {
+  const primary = groups.value.find((group) => group.id === formData.value.group_id)
+  return primary?.status === 'active' && primary.subscription_type === 'standard'
+})
+
+const availableFallbackGroupOptions = computed(() => {
+  if (!mainGroupCanUseFallbacks.value || formData.value.fallback_group_ids.length >= 4) return []
+  const allowedIds = new Set(
+    groups.value
+      .filter((group) => group.status === 'active' && group.subscription_type === 'standard')
+      .map((group) => group.id)
+  )
+  return groupOptions.value.filter((group) =>
+    allowedIds.has(group.value) &&
+    group.value !== formData.value.group_id &&
+    !formData.value.fallback_group_ids.includes(group.value)
+  )
+})
+
+const fallbackGroupName = (groupId: number) =>
+  groupOptions.value.find((group) => group.value === groupId)?.label || `#${groupId}`
+
+watch(fallbackGroupToAdd, (groupId) => {
+  if (groupId === null) return
+  if (
+    formData.value.fallback_group_ids.length < 4 &&
+    mainGroupCanUseFallbacks.value &&
+    availableFallbackGroupOptions.value.some((group) => group.value === groupId)
+  ) {
+    formData.value.fallback_group_ids = [...formData.value.fallback_group_ids, groupId]
+    fallbackNotice.value = ''
+  }
+  fallbackGroupToAdd.value = null
+})
+
+watch(() => formData.value.group_id, (groupId, previousGroupId) => {
+  if (groupId === previousGroupId || formData.value.fallback_group_ids.length === 0) return
+  const primary = groups.value.find((group) => group.id === groupId)
+  if (primary?.status !== 'active' || primary.subscription_type !== 'standard') {
+    formData.value.fallback_group_ids = []
+    fallbackNotice.value = t('keys.fallbackGroupsCleared')
+    return
+  }
+  formData.value.fallback_group_ids = formData.value.fallback_group_ids.filter((id) => id !== groupId)
+  fallbackNotice.value = ''
+})
+
+const moveFallbackGroup = (index: number, offset: -1 | 1) => {
+  const target = index + offset
+  if (target < 0 || target >= formData.value.fallback_group_ids.length) return
+  const reordered = [...formData.value.fallback_group_ids]
+  ;[reordered[index], reordered[target]] = [reordered[target], reordered[index]]
+  formData.value.fallback_group_ids = reordered
+}
+
+const removeFallbackGroup = (groupId: number) => {
+  formData.value.fallback_group_ids = formData.value.fallback_group_ids.filter((id) => id !== groupId)
+  fallbackNotice.value = ''
+}
 
 const selectCreateProvider = (provider: KeyGroupProvider) => {
   if (createProvider.value === provider) return
@@ -1734,6 +1883,7 @@ const editKey = (key: ApiKey) => {
   formData.value = {
     name: key.name,
     group_id: key.group_id,
+    fallback_group_ids: [...(key.fallback_group_ids ?? [])],
     status: key.status === 'quota_exhausted' || key.status === 'expired' ? 'inactive' : key.status,
     use_custom_key: false,
     custom_key: '',
@@ -1750,6 +1900,8 @@ const editKey = (key: ApiKey) => {
     expiration_preset: 'custom',
     expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
   }
+  fallbackGroupToAdd.value = null
+  fallbackNotice.value = ''
   showEditModal.value = true
 }
 
@@ -1838,6 +1990,15 @@ const handleSubmit = async () => {
     return
   }
 
+  if (formData.value.fallback_group_ids.length > 4) {
+    appStore.showError(t('keys.fallbackGroupLimit'))
+    return
+  }
+  if (formData.value.fallback_group_ids.length > 0 && !mainGroupCanUseFallbacks.value) {
+    appStore.showError(t('keys.fallbackGroupsNeedStandard'))
+    return
+  }
+
   // Validate custom key if enabled
   if (!showEditModal.value && formData.value.use_custom_key) {
     if (!formData.value.custom_key) {
@@ -1891,6 +2052,7 @@ const handleSubmit = async () => {
       const updates: UpdateApiKeyRequest = {
         name: formData.value.name,
         group_id: formData.value.group_id,
+        fallback_group_ids: [...formData.value.fallback_group_ids],
         ip_whitelist: ipWhitelist,
         ip_blacklist: ipBlacklist,
         quota: quota,
@@ -1914,7 +2076,8 @@ const handleSubmit = async () => {
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData
+        rateLimitData,
+        formData.value.fallback_group_ids
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -1957,9 +2120,12 @@ const closeModals = () => {
   showCreateModal.value = false
   showEditModal.value = false
   selectedKey.value = null
+  fallbackGroupToAdd.value = null
+  fallbackNotice.value = ''
   formData.value = {
     name: '',
     group_id: null,
+    fallback_group_ids: [],
     status: 'active',
     use_custom_key: false,
     custom_key: '',
