@@ -362,7 +362,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
-	firstTokenMs := openAIFirstTokenAccepted(c)
+	var firstTokenMs *int
 	responseID := ""
 	upstreamPassthroughModel := ""
 	imageCount := 0
@@ -384,7 +384,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		upstreamStart := time.Now()
-		resp, err = s.doOpenAIUpstreamWithFirstTokenTiming(ctx, c, upstreamReq, proxyURL, account)
+		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
@@ -2302,7 +2302,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
-	firstTokenMs := openAIFirstTokenAccepted(c)
+	var firstTokenMs *int
 	responseID := ""
 	ttftMode := s.openAITTFTMode(ctx)
 	clientDisconnected := false
@@ -2987,9 +2987,6 @@ func writeOpenAIPassthroughResponseHeaders(dst http.Header, src http.Header, fil
 	turnStateKey := http.CanonicalHeaderKey(openAICodexTurnStateHeader)
 	dst.Del(turnStateKey)
 	for _, v := range getCaseInsensitiveValues(src, openAICodexTurnStateHeader) {
-		if state := normalizeOpenAICodexTurnState(v); state != "" {
-			dst.Set(turnStateKey, state)
-			break
-		}
+		dst.Add(turnStateKey, v)
 	}
 }

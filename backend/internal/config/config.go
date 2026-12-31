@@ -3,7 +3,6 @@ package config
 
 import (
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -110,7 +109,6 @@ type Config struct {
 	Idempotency             IdempotencyConfig             `mapstructure:"idempotency"`
 	BatchImage              BatchImageConfig              `mapstructure:"batch_image"`
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
-	PointsSystem            PointsSystemConfig            `mapstructure:"points_system"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
 
 	ImageTaskResultTTLSeconds int `mapstructure:"image_task_result_ttl_seconds"`
@@ -132,108 +130,6 @@ func (c *Config) UsesSharedSimpleModePool() bool {
 
 func (c *Config) SimpleModeGroupIsolationEnabled() bool {
 	return c != nil && c.RunMode == RunModeSimple && c.SimpleMode.GroupIsolation
-}
-
-// PointsSystemConfig controls the trust boundary between Sub2API and the
-// independently deployed points service. Monetary rules live in that service;
-// this block configures signed SSO and the idempotent credit bridge.
-type PointsSystemConfig struct {
-	Enabled          bool    `mapstructure:"enabled"`
-	PublicURL        string  `mapstructure:"public_url"`
-	MenuLabel        string  `mapstructure:"menu_label"`
-	PreviewUserIDs   []int64 `mapstructure:"preview_user_ids"`
-	LaunchKeyID      string  `mapstructure:"launch_key_id"`
-	LaunchSecret     string  `mapstructure:"launch_secret"`
-	CreditKeyID      string  `mapstructure:"credit_key_id"`
-	CreditSecret     string  `mapstructure:"credit_secret"`
-	LaunchTTLSeconds int     `mapstructure:"launch_ttl_seconds"`
-	ClockSkewSeconds int     `mapstructure:"clock_skew_seconds"`
-}
-
-func (c PointsSystemConfig) Active() bool { return c.Enabled && c.Configured() }
-
-func (c PointsSystemConfig) UserAccessAllowed(userID int64) bool {
-	if userID <= 0 || !c.Configured() {
-		return false
-	}
-	if c.Enabled {
-		return true
-	}
-	for _, id := range c.PreviewUserIDs {
-		if id == userID {
-			return true
-		}
-	}
-	return false
-}
-
-func (c PointsSystemConfig) Configured() bool {
-	if strings.TrimSpace(c.PublicURL) == "" || !validPointsKeyID(c.LaunchKeyID) || !validPointsKeyID(c.CreditKeyID) {
-		return false
-	}
-	if err := ValidateAbsoluteHTTPURL(c.PublicURL); err != nil {
-		return false
-	}
-	u, err := url.Parse(strings.TrimSpace(c.PublicURL))
-	if err != nil || u == nil || u.RawQuery != "" || u.User != nil {
-		return false
-	}
-	if c.LaunchTTLSeconds < 15 || c.LaunchTTLSeconds > 300 || c.ClockSkewSeconds < 5 || c.ClockSkewSeconds > 300 {
-		return false
-	}
-	lk, le := c.LaunchKey()
-	ck, ce := c.CreditKey()
-	return le == nil && ce == nil && len(lk) >= 32 && len(ck) >= 32
-}
-
-func (c PointsSystemConfig) LaunchKey() ([]byte, error) {
-	return decodePointsSystemSecret(c.LaunchSecret)
-}
-func (c PointsSystemConfig) CreditKey() ([]byte, error) {
-	return decodePointsSystemSecret(c.CreditSecret)
-}
-
-func decodePointsSystemSecret(raw string) ([]byte, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, fmt.Errorf("secret is required")
-	}
-	if decoded, err := base64.RawURLEncoding.DecodeString(raw); err == nil {
-		return decoded, nil
-	}
-	decoded, err := base64.StdEncoding.DecodeString(raw)
-	if err != nil {
-		return nil, fmt.Errorf("secret must be base64 or base64url")
-	}
-	return decoded, nil
-}
-
-func validPointsKeyID(value string) bool {
-	value = strings.TrimSpace(value)
-	if len(value) == 0 || len(value) > 64 {
-		return false
-	}
-	for _, ch := range value {
-		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-const maxPointsPreviewUserIDs = 10000
-
-func validatePointsPreviewUserIDs(userIDs []int64) error {
-	if len(userIDs) > maxPointsPreviewUserIDs {
-		return fmt.Errorf("points_system.preview_user_ids must contain at most %d user IDs", maxPointsPreviewUserIDs)
-	}
-	for _, id := range userIDs {
-		if id <= 0 {
-			return fmt.Errorf("points_system.preview_user_ids must contain only positive user IDs")
-		}
-	}
-	return nil
 }
 
 // MCPConfig fixes the public resource URL used by OAuth discovery and tokens.
@@ -1254,9 +1150,6 @@ type GatewayConfig struct {
 	Live GatewayLiveConfig `mapstructure:"live"`
 	// OpenAIScheduler: OpenAI 高级调度器粘性逃逸配置
 	OpenAIScheduler GatewayOpenAISchedulerConfig `mapstructure:"openai_scheduler"`
-	// OpenAIFirstResponse: OpenAI 流式首事件超时切号默认配置。
-	// 后台系统设置存在时优先使用系统设置；本配置作为缺省/兜底。
-	OpenAIFirstResponse GatewayOpenAIFirstResponseConfig `mapstructure:"openai_first_response"`
 	// OpenAIHTTP2: OpenAI HTTP 上游协议策略（默认启用 HTTP/2，可按代理能力回退 HTTP/1.1）
 	OpenAIHTTP2 GatewayOpenAIHTTP2Config `mapstructure:"openai_http2"`
 	// OpenAIProxyStreamCircuit: Responses SSE 代理断流熔断策略。
@@ -1639,24 +1532,10 @@ func (w GatewayOpenAIWSSchedulerScoreWeights) IsValid() bool {
 type GatewayOpenAISchedulerConfig struct {
 	// StickyEscapeEnabled: 是否允许 session_hash sticky 在账号健康度劣化时临时逃逸
 	StickyEscapeEnabled bool `mapstructure:"sticky_escape_enabled"`
-	// StickyEscapeTTFTMs: TTFT EWMA 超过该阈值时允许严重慢速兜底迁移
+	// StickyEscapeTTFTMs: TTFT EWMA 超过该阈值时跳过 sticky
 	StickyEscapeTTFTMs int `mapstructure:"sticky_escape_ttft_ms"`
-	// StickyEscapeMinTTFTDeltaMs: 候选账号至少快多少毫秒才允许性能迁移
-	StickyEscapeMinTTFTDeltaMs int `mapstructure:"sticky_escape_min_ttft_delta_ms"`
-	// StickyEscapeMinTTFTRatio: 当前账号 TTFT 至少为候选账号的多少倍才允许性能迁移
-	StickyEscapeMinTTFTRatio float64 `mapstructure:"sticky_escape_min_ttft_ratio"`
 	// StickyEscapeErrorRate: 错误率 EWMA 超过该阈值时跳过 sticky
 	StickyEscapeErrorRate float64 `mapstructure:"sticky_escape_error_rate"`
-}
-
-// GatewayOpenAIFirstResponseConfig controls low-latency stream flushing. The
-// timeout fields remain for configuration compatibility but never authorize
-// replaying a request that may already have reached upstream billing.
-type GatewayOpenAIFirstResponseConfig struct {
-	Enabled      bool `mapstructure:"enabled"`
-	TimeoutMS    int  `mapstructure:"timeout_ms"`
-	MaxAttempts  int  `mapstructure:"max_attempts"`
-	CountAsError bool `mapstructure:"count_as_error"`
 }
 
 // GatewayUsageRecordConfig 使用量记录异步队列配置
@@ -2141,20 +2020,8 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	if cfg.Gateway.OpenAIScheduler.StickyEscapeTTFTMs == 0 {
 		cfg.Gateway.OpenAIScheduler.StickyEscapeTTFTMs = 15000
 	}
-	if cfg.Gateway.OpenAIScheduler.StickyEscapeMinTTFTDeltaMs == 0 {
-		cfg.Gateway.OpenAIScheduler.StickyEscapeMinTTFTDeltaMs = 1000
-	}
-	if cfg.Gateway.OpenAIScheduler.StickyEscapeMinTTFTRatio == 0 {
-		cfg.Gateway.OpenAIScheduler.StickyEscapeMinTTFTRatio = 1.75
-	}
 	if cfg.Gateway.OpenAIScheduler.StickyEscapeErrorRate == 0 {
 		cfg.Gateway.OpenAIScheduler.StickyEscapeErrorRate = 0.5
-	}
-	if cfg.Gateway.OpenAIFirstResponse.TimeoutMS == 0 {
-		cfg.Gateway.OpenAIFirstResponse.TimeoutMS = 5000
-	}
-	if cfg.Gateway.OpenAIFirstResponse.MaxAttempts == 0 {
-		cfg.Gateway.OpenAIFirstResponse.MaxAttempts = 2
 	}
 	// Kept as a backstop: setEnvReachableDefaults now registers this key with its
 	// effective default (true), so IsSet always reports true and this branch no
@@ -2425,18 +2292,6 @@ func setDefaults() {
 	viper.SetDefault("billing.inflight_reservation.max_input_tokens", 200000)
 	viper.SetDefault("billing.inflight_reservation.max_reservation_usd", 0)
 	viper.SetDefault("billing.inflight_reservation.fail_closed_on_unpriced", false)
-
-	// Independent points system bridge (rules are stored by the points service).
-	viper.SetDefault("points_system.enabled", false)
-	viper.SetDefault("points_system.public_url", "")
-	viper.SetDefault("points_system.menu_label", "积分中心")
-	viper.SetDefault("points_system.preview_user_ids", []int64{})
-	viper.SetDefault("points_system.launch_key_id", "v1")
-	viper.SetDefault("points_system.launch_secret", "")
-	viper.SetDefault("points_system.credit_key_id", "v1")
-	viper.SetDefault("points_system.credit_secret", "")
-	viper.SetDefault("points_system.launch_ttl_seconds", 60)
-	viper.SetDefault("points_system.clock_skew_seconds", 60)
 
 	// Turnstile
 	viper.SetDefault("turnstile.required", false)
@@ -2804,10 +2659,6 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_ws.scheduler_score_weights.upstream_cost", 0.0)
 	viper.SetDefault("gateway.openai_ws.scheduler_score_weights.previous_response", 5.0)
 	viper.SetDefault("gateway.openai_ws.scheduler_score_weights.session_sticky", 3.0)
-	viper.SetDefault("gateway.openai_first_response.enabled", false)
-	viper.SetDefault("gateway.openai_first_response.timeout_ms", 5000)
-	viper.SetDefault("gateway.openai_first_response.max_attempts", 2)
-	viper.SetDefault("gateway.openai_first_response.count_as_error", false)
 	// OpenAI HTTP upstream protocol strategy
 	viper.SetDefault("gateway.openai_http2.enabled", true)
 	viper.SetDefault("gateway.openai_http2.allow_proxy_fallback_to_http1", true)
@@ -2981,8 +2832,6 @@ func setEnvReachableDefaults() {
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_enabled", true)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_error_rate", 0.0)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_ttft_ms", 0)
-	viper.SetDefault("gateway.openai_scheduler.sticky_escape_min_ttft_delta_ms", 0)
-	viper.SetDefault("gateway.openai_scheduler.sticky_escape_min_ttft_ratio", 0.0)
 
 	// server.trusted_proxies and security.forwarded_client_ip_headers are the
 	// other exception: load() distinguishes explicit configuration from absence
@@ -3976,25 +3825,8 @@ func (c *Config) Validate() error {
 	if c.Gateway.OpenAIScheduler.StickyEscapeTTFTMs <= 0 {
 		return fmt.Errorf("gateway.openai_scheduler.sticky_escape_ttft_ms must be positive")
 	}
-	if c.Gateway.OpenAIScheduler.StickyEscapeMinTTFTDeltaMs <= 0 {
-		return fmt.Errorf("gateway.openai_scheduler.sticky_escape_min_ttft_delta_ms must be positive")
-	}
-	if c.Gateway.OpenAIScheduler.StickyEscapeMinTTFTRatio <= 1 || math.IsNaN(c.Gateway.OpenAIScheduler.StickyEscapeMinTTFTRatio) || math.IsInf(c.Gateway.OpenAIScheduler.StickyEscapeMinTTFTRatio, 0) {
-		return fmt.Errorf("gateway.openai_scheduler.sticky_escape_min_ttft_ratio must be finite and greater than 1")
-	}
 	if c.Gateway.OpenAIScheduler.StickyEscapeErrorRate < 0 || c.Gateway.OpenAIScheduler.StickyEscapeErrorRate > 1 {
 		return fmt.Errorf("gateway.openai_scheduler.sticky_escape_error_rate must be between 0 and 1")
-	}
-	if c.Gateway.OpenAIFirstResponse.TimeoutMS < 0 {
-		return fmt.Errorf("gateway.openai_first_response.timeout_ms must be non-negative")
-	}
-	if c.Gateway.OpenAIFirstResponse.Enabled {
-		if c.Gateway.OpenAIFirstResponse.TimeoutMS < 500 || c.Gateway.OpenAIFirstResponse.TimeoutMS > 60000 {
-			return fmt.Errorf("gateway.openai_first_response.timeout_ms must be between 500-60000 milliseconds when enabled")
-		}
-		if c.Gateway.OpenAIFirstResponse.MaxAttempts <= 0 {
-			return fmt.Errorf("gateway.openai_first_response.max_attempts must be positive when enabled")
-		}
 	}
 	if c.Gateway.MaxLineSize < 0 {
 		return fmt.Errorf("gateway.max_line_size must be non-negative")
@@ -4139,42 +3971,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Concurrency.PingInterval != 0 && (c.Concurrency.PingInterval < 5 || c.Concurrency.PingInterval > 30) {
 		return fmt.Errorf("concurrency.ping_interval must be 0 (disabled) or between 5-30 seconds")
-	}
-	if err := validatePointsPreviewUserIDs(c.PointsSystem.PreviewUserIDs); err != nil {
-		return err
-	}
-	if c.PointsSystem.Enabled || len(c.PointsSystem.PreviewUserIDs) > 0 {
-		if err := ValidateAbsoluteHTTPURL(c.PointsSystem.PublicURL); err != nil {
-			return fmt.Errorf("points_system.public_url invalid: %w", err)
-		}
-		u, _ := url.Parse(strings.TrimSpace(c.PointsSystem.PublicURL))
-		if u != nil && (u.RawQuery != "" || u.User != nil) {
-			return fmt.Errorf("points_system.public_url must not include credentials or query parameters")
-		}
-		if len(strings.TrimSpace(c.PointsSystem.MenuLabel)) > 64 {
-			return fmt.Errorf("points_system.menu_label must not exceed 64 characters")
-		}
-		if !validPointsKeyID(c.PointsSystem.LaunchKeyID) {
-			return fmt.Errorf("points_system.launch_key_id is invalid")
-		}
-		launchKey, err := c.PointsSystem.LaunchKey()
-		if err != nil || len(launchKey) < 32 {
-			return fmt.Errorf("points_system.launch_secret must decode to at least 32 bytes")
-		}
-		if !validPointsKeyID(c.PointsSystem.CreditKeyID) {
-			return fmt.Errorf("points_system.credit_key_id is invalid")
-		}
-		creditKey, err := c.PointsSystem.CreditKey()
-		if err != nil || len(creditKey) < 32 {
-			return fmt.Errorf("points_system.credit_secret must decode to at least 32 bytes")
-		}
-		if c.PointsSystem.LaunchTTLSeconds < 15 || c.PointsSystem.LaunchTTLSeconds > 300 {
-			return fmt.Errorf("points_system.launch_ttl_seconds must be between 15 and 300")
-		}
-		if c.PointsSystem.ClockSkewSeconds < 5 || c.PointsSystem.ClockSkewSeconds > 300 {
-			return fmt.Errorf("points_system.clock_skew_seconds must be between 5 and 300")
-		}
-		warnIfInsecureURL("points_system.public_url", c.PointsSystem.PublicURL)
 	}
 	if c.Gateway.Grok.FreeQuotaSoftGateEnabled {
 		if c.Gateway.Grok.FreeQuotaTokenLimit <= 0 {

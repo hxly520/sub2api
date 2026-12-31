@@ -564,20 +564,6 @@ type GatewayCache interface {
 	GetReasoningContent(ctx context.Context, itemID string) (string, error)
 }
 
-// ConditionalGatewayCache adds the atomic compare-and-delete used by the
-// TTFT-aware sticky-session migration without widening the base cache contract.
-type ConditionalGatewayCache interface {
-	GatewayCache
-	CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, expectedAccountID int64) (bool, error)
-}
-
-// ConditionalRebindGatewayCache atomically moves a sticky binding only when
-// it still points to the account whose latency profile was evaluated.
-type ConditionalRebindGatewayCache interface {
-	GatewayCache
-	CompareAndSetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, expectedAccountID, newAccountID int64, ttl time.Duration) (bool, error)
-}
-
 // GatewayStickySessionCompareCache is an optional GatewayCache capability. The
 // production Redis cache compares and writes atomically; cache stubs do not
 // need to implement it for ordinary gateway tests.
@@ -867,8 +853,6 @@ type UpstreamFailoverError struct {
 	NextAccountAction        NextAccountAction
 	ClientStatusCode         int
 	ClientMessage            string
-	FirstResponseTimeout     bool // No semantic downstream byte arrived before the private TTFT timeout.
-	FirstResponseTimeoutMs   int
 	StreamFailedFrame        *OpenAIStreamFailedFrame // 触发本次 failover 的流内 failed/error 帧；耗尽时用于错误透传规则匹配
 	// ConnectionResetBeforeOutput marks a connection reset/EOF observed after the
 	// upstream connection was established and before any byte reached the client.

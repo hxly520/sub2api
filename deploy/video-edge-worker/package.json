@@ -1,8 +1,0 @@
-{
-  "name": "sub2api-video-edge-worker",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node --test test/*.test.js"
-  }
-}

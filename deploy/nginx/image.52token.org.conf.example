@@ -1,8 +1,6 @@
-# Workbench plus image/video generation API origin for image.52token.org.
-# The hxly520/infinite-canvas workbench remains on 127.0.0.1:15731; generation
-# and read-only task routes go to Sub2API on 127.0.0.1:8080. No local static
-# page fallback is used. Completed media never downloads from this host:
-# clients receive video.52token.org Worker URLs instead.
+# Independent hxly520/infinite-canvas workbench at 127.0.0.1:15731.
+# Only its official synchronous image API and model listing are forwarded to
+# Sub2API at 127.0.0.1:8080. No separate image-results proxy is needed.
 # Install cloudflare-real-ip.conf.example separately in conf.d first.
 
 server {
@@ -32,17 +30,9 @@ server {
     proxy_read_timeout 3600s;
     access_log off;
 
-    # Never let the image hostname become a second platform/API hostname.
-    # This regex is intentionally before the workbench fallback and before
-    # the API routes below; it does not overlap with generation endpoints.
-    location ~ ^/(api|admin|help|backend-api|openai|anthropic|dashboard|settings|users|accounts|groups|channels|v1/responses|responses|chat/completions)(/|$) {
-        return 404;
-    }
-
-    # Images, Gemini model calls, video creation and read-only task/content
-    # queries. The application still performs authentication and model/group
-    # capability checks; Nginx only preserves the domain boundary and methods.
-    location ~ ^/(v1/(images/(generations|edits)|models|videos|video/generations|contents/generations/tasks)|v1beta/models|images/(generations|edits)|videos|video/generations|contents/generations/tasks)(/|$) {
+    # Keep this allowlist before the versioned-API rejection below. Sub2API
+    # performs API key authentication and model/group capability checks.
+    location ~ ^/v1/(images/(generations|edits)|models)$ {
         limit_except GET HEAD POST OPTIONS { deny all; }
 
         proxy_pass http://127.0.0.1:8080;
@@ -52,10 +42,6 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header CF-Connecting-IP $remote_addr;
-        proxy_set_header X-Session-ID $http_x_session_id;
-        proxy_set_header X-Sub2API-Group-ID $http_x_sub2api_group_id;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $sub2api_connection_upgrade;
 
         proxy_buffering off;
         proxy_request_buffering off;
@@ -69,9 +55,12 @@ server {
         add_header Cache-Control "no-store, no-transform" always;
     }
 
-    # Everything else is the independently versioned infinite-canvas frontend
-    # on port 15731. Its internal API paths are deliberately blocked above, so
-    # a bad path cannot expose the platform console through this hostname.
+    # Do not let unsupported API paths fall back to the workbench SPA.
+    location ~ ^/(v[0-9]+[a-z0-9]*|api|admin|help|backend-api|openai|anthropic|dashboard|settings|users|accounts|groups|channels|responses|chat)(/|$) {
+        return 404;
+    }
+
+    # All other paths belong to the independently deployed workbench.
     location / {
         proxy_pass http://127.0.0.1:15731;
         proxy_http_version 1.1;

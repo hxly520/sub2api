@@ -559,7 +559,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqStream := ingressFields.Stream
-	h.enableOpenAIFastFirstTokenTiming(c, reqStream)
 	if _, err := service.ValidateOpenAIServiceTierResult(ingressFields.ServiceTier); err != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -1534,7 +1533,6 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	bindOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, body)
 	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
 	reqStream := gjson.GetBytes(body, "stream").Bool()
-	h.enableOpenAIFastFirstTokenTiming(c, reqStream)
 
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 

@@ -7,6 +7,8 @@ import enSettings from "@/i18n/locales/en/admin/settings";
 import zhCommon from "@/i18n/locales/zh/common";
 import zhSettings from "@/i18n/locales/zh/admin/settings";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
+import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
+import type { ProviderInstance } from "@/types/payment";
 import SettingsView from "../SettingsView.vue";
 
 const {
@@ -128,8 +130,6 @@ vi.mock("@/stores", () => ({
     showWarning: vi.fn(),
     showInfo: vi.fn(),
     fetchPublicSettings,
-    publicSettingsLoaded: true,
-    cachedPublicSettings: { points_system_enabled: false },
   }),
 }));
 
@@ -243,7 +243,6 @@ vi.mock("vue-i18n", async () => {
       "请由服务器运维在部署配置中将 webauthn.enabled 设为 true，填写 webauthn.rp_id（仅域名）与 webauthn.rp_origins（完整 HTTPS 来源），然后重启服务。",
     "admin.settings.site.uploadImage": "上传图片",
     "admin.settings.site.remove": "移除",
-    "admin.settings.site.qqGroupUrlInvalid": "加入 Q 群链接格式不正确",
     "admin.settings.platformQuota.platform": "平台",
     "admin.settings.platformQuota.daily": "日限额 (USD)",
     "admin.settings.platformQuota.weekly": "周限额 (USD)",
@@ -266,22 +265,6 @@ vi.mock("vue-i18n", async () => {
 });
 
 const AppLayoutStub = { template: "<div><slot /></div>" };
-const PointsSettingsViewStub = defineComponent({
-  name: "PointsSettingsView",
-  props: {
-    embedded: {
-      type: Boolean,
-      default: false,
-    },
-  },
-  setup(props) {
-    return () =>
-      h("section", {
-        "data-testid": "points-settings-panel",
-        "data-embedded": String(props.embedded),
-      });
-  },
-});
 const ToggleStub = defineComponent({
   props: {
     modelValue: {
@@ -408,7 +391,6 @@ const baseSettingsResponse = {
   api_base_url: "",
   contact_info: "",
   doc_url: "",
-  qq_group_url: "",
   home_content: "",
   compact_home_enabled: false,
   hide_ccs_import_button: false,
@@ -586,7 +568,6 @@ function mountView() {
         ProxySelector: true,
         ImageUpload: ImageUploadStub,
         BackupSettings: true,
-        PointsSettingsView: PointsSettingsViewStub,
       },
     },
   });
@@ -835,6 +816,43 @@ describe("admin SettingsView payment visible method controls", () => {
 
     expect(wrapper.text()).not.toContain("可见方式");
     expect(wrapper.text()).not.toContain("支付来源");
+  });
+
+  it("applies the official provider conflict rule to KeyingPay without disabling other methods", async () => {
+    const makeProvider = (
+      id: number,
+      provider_key: string,
+      supported_types: string[],
+      enabled: boolean,
+    ): ProviderInstance => ({
+      id, provider_key, name: provider_key, supported_types, enabled,
+      config: {}, payment_mode: "", refund_enabled: false,
+      allow_user_refund: false, limits: "", sort_order: id,
+    });
+    const official = makeProvider(1, "alipay", ["alipay"], true);
+    const overlapping = makeProvider(2, "keyingpay", ["alipay", "wxpay"], false);
+    const nonOverlapping = makeProvider(3, "keyingpay", ["wxpay"], false);
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse, payment_enabled_types: ["alipay", "keyingpay"],
+    });
+    getProviders.mockResolvedValue({ data: [official, overlapping, nonOverlapping] });
+    updateProvider.mockResolvedValue(undefined);
+
+    const wrapper = mountView();
+    await flushPromises();
+    await openPaymentTab(wrapper);
+
+    const list = wrapper.getComponent(PaymentProviderList);
+    showError.mockClear();
+    list.vm.$emit("toggleField", overlapping, "enabled");
+    await flushPromises();
+    expect(updateProvider).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledOnce();
+
+    list.vm.$emit("toggleField", nonOverlapping, "enabled");
+    await flushPromises();
+    expect(updateProvider).toHaveBeenCalledWith(nonOverlapping.id, { enabled: true });
+    wrapper.unmount();
   });
 
   it("does not replay stale security switches when saving another tab", async () => {
@@ -1769,36 +1787,6 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(paymentHelpImageUpload).toBeDefined();
     expect(paymentHelpImageUpload?.attributes("data-upload-label")).toBe("上传图片");
     expect(paymentHelpImageUpload?.attributes("data-remove-label")).toBe("移除");
-  });
-
-  it("trims and submits the configured QQ group URL", async () => {
-    const wrapper = mountView();
-    await flushPromises();
-
-    await wrapper.get('[data-testid="qq-group-url-input"]').setValue(
-      "  https://qm.qq.com/cgi-bin/qm/qr?k=frontend  ",
-    );
-    await wrapper.find("form").trigger("submit.prevent");
-    await flushPromises();
-
-    expect(updateSettings).toHaveBeenCalledTimes(1);
-    expect(updateSettings.mock.calls[0]?.[0]).toMatchObject({
-      qq_group_url: "https://qm.qq.com/cgi-bin/qm/qr?k=frontend",
-    });
-  });
-
-  it("rejects unsafe QQ group protocols before calling the backend", async () => {
-    const wrapper = mountView();
-    await flushPromises();
-
-    await wrapper
-      .get('[data-testid="qq-group-url-input"]')
-      .setValue("javascript:alert(1)");
-    await wrapper.find("form").trigger("submit.prevent");
-    await flushPromises();
-
-    expect(updateSettings).not.toHaveBeenCalled();
-    expect(showError).toHaveBeenCalledWith("加入 Q 群链接格式不正确");
   });
 
   it("normalizes null supported_types from API so provider card stays visible", async () => {

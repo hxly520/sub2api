@@ -155,7 +155,6 @@ type SystemSettings struct {
 	APIBaseURL                  string
 	ContactInfo                 string
 	DocURL                      string
-	QQGroupURL                  string
 	HomeContent                 string
 	CompactHomeEnabled          bool
 	HideCcsImportButton         bool
@@ -299,8 +298,6 @@ type SystemSettings struct {
 	OpenAIAdvancedSchedulerEffectiveWeightUpstreamCost     string
 	OpenAIAdvancedSchedulerEffectiveWeightPreviousResponse string
 	OpenAIAdvancedSchedulerEffectiveWeightSessionSticky    string
-	OpenAIFirstResponseEnabled                             bool
-	OpenAIFirstResponseTimeoutMS                           int
 
 	// 余额不足提醒
 	BalanceLowNotifyEnabled     bool
@@ -360,7 +357,6 @@ type PublicSettings struct {
 	APIBaseURL                          string
 	ContactInfo                         string
 	DocURL                              string
-	QQGroupURL                          string
 	HomeContent                         string
 	CompactHomeEnabled                  bool
 	HideCcsImportButton                 bool
@@ -387,8 +383,6 @@ type PublicSettings struct {
 	GitHubOAuthEnabled       bool
 	GoogleOAuthEnabled       bool
 	Version                  string
-	PointsSystemEnabled      bool
-	PointsSystemMenuLabel    string
 
 	BalanceLowNotifyEnabled     bool
 	AccountQuotaNotifyEnabled   bool

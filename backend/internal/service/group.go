@@ -74,7 +74,7 @@ type Group struct {
 	AudioSTTPricePerHour         *float64
 
 	// ModelPricing overrides channel and built-in prices for matching models.
-	// The group switch enables token intervals; OpenAI accounts may also opt in.
+	// Token intervals are selected only when LongContextPricingEnabled is true.
 	LongContextPricingEnabled bool
 	ModelPricing              []ChannelModelPricing
 

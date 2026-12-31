@@ -17,13 +17,12 @@ var siteLogoMediaTypes = map[string]struct{}{
 }
 
 type ParsedSiteLogo struct {
-	DataURI   string
 	MediaType string
 	Body      []byte
 }
 
-// ParseSiteLogoDataURI is the single validation boundary for stored and
-// public site logos. An empty value clears the logo and is therefore valid.
+// ParseSiteLogoDataURI validates stored logo bytes before serving them as an
+// image. An empty value uses the default logo.
 func ParseSiteLogoDataURI(raw string) (*ParsedSiteLogo, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -67,7 +66,6 @@ func ParseSiteLogoDataURI(raw string) (*ParsedSiteLogo, error) {
 	}
 
 	return &ParsedSiteLogo{
-		DataURI:   "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(body),
 		MediaType: mediaType,
 		Body:      body,
 	}, nil

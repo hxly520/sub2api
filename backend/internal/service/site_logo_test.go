@@ -35,7 +35,6 @@ func TestParseSiteLogoDataURIAcceptsSupportedSignatures(t *testing.T) {
 			require.NotNil(t, logo)
 			require.Equal(t, tt.mediaType, logo.MediaType)
 			require.Equal(t, tt.body, logo.Body)
-			require.Equal(t, raw, logo.DataURI)
 		})
 	}
 }

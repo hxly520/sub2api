@@ -18,23 +18,6 @@ const stickySessionPrefix = "sticky_session:"
 const openAIResponsesSessionWindowPrefix = "openai_responses_session_window:"
 const liveCallPrefix = "live:call:"
 
-var compareAndDeleteSessionAccountScript = redis.NewScript(`
-	local current = redis.call('GET', KEYS[1])
-	if current == ARGV[1] then
-		return redis.call('DEL', KEYS[1])
-	end
-	return 0
-`)
-
-var compareAndSetSessionAccountScript = redis.NewScript(`
-	local current = redis.call('GET', KEYS[1])
-	if current == ARGV[1] then
-		redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
-		return 1
-	end
-	return 0
-`)
-
 type gatewayCache struct {
 	rdb *redis.Client
 }
@@ -86,37 +69,6 @@ func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64
 	key := buildSessionKey(groupID, sessionHash)
 	return c.rdb.Del(ctx, key).Err()
 }
-
-// CompareAndDeleteSessionAccountID atomically deletes a sticky binding only if
-// it still points at expectedAccountID. This prevents a late failed request
-// from deleting a newer binding written by a concurrent successful request.
-func (c *gatewayCache) CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, expectedAccountID int64) (bool, error) {
-	key := buildSessionKey(groupID, sessionHash)
-	deleted, err := compareAndDeleteSessionAccountScript.Run(ctx, c.rdb, []string{key}, expectedAccountID).Int64()
-	if err != nil {
-		return false, err
-	}
-	return deleted > 0, nil
-}
-
-func (c *gatewayCache) CompareAndSetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, expectedAccountID, newAccountID int64, ttl time.Duration) (bool, error) {
-	key := buildSessionKey(groupID, sessionHash)
-	updated, err := compareAndSetSessionAccountScript.Run(
-		ctx,
-		c.rdb,
-		[]string{key},
-		expectedAccountID,
-		newAccountID,
-		ttl.Milliseconds(),
-	).Int64()
-	if err != nil {
-		return false, err
-	}
-	return updated > 0, nil
-}
-
-var _ service.ConditionalGatewayCache = (*gatewayCache)(nil)
-var _ service.ConditionalRebindGatewayCache = (*gatewayCache)(nil)
 
 // compareAndBindStickySessionScript writes the served account unless another
 // request rebound the key during the forward. ARGV[1] is the account, ARGV[2]
@@ -329,7 +281,14 @@ func (c *gatewayCache) GetGrokVideoPendingBilling(ctx context.Context, key strin
 	if key == "" {
 		return nil, errors.New("invalid grok video pending billing key")
 	}
-	return c.rdb.Get(ctx, grokVideoPendingBillingPrefix+key).Bytes()
+	val, err := c.rdb.Get(ctx, grokVideoPendingBillingPrefix+key).Bytes()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return val, nil
 }
 
 func (c *gatewayCache) ClaimGrokVideoBilled(ctx context.Context, key string, ttl time.Duration) (bool, error) {

@@ -32,7 +32,6 @@ export const useAppStore = defineStore('app', () => {
   const contactInfo = ref<string>('')
   const apiBaseUrl = ref<string>('')
   const docUrl = ref<string>('')
-  const qqGroupUrl = ref<string>('')
   const cachedPublicSettings = ref<PublicSettings | null>(null)
   let publicSettingsRequest: Promise<PublicSettings | null> | null = null
 
@@ -301,7 +300,6 @@ export const useAppStore = defineStore('app', () => {
     contactInfo.value = config.contact_info || ''
     apiBaseUrl.value = config.api_base_url || ''
     docUrl.value = config.doc_url || ''
-    qqGroupUrl.value = config.qq_group_url || ''
     publicSettingsLoaded.value = true
   }
 
@@ -347,7 +345,6 @@ export const useAppStore = defineStore('app', () => {
         api_base_url: apiBaseUrl.value,
         contact_info: contactInfo.value,
         doc_url: docUrl.value,
-        qq_group_url: qqGroupUrl.value,
         home_content: '',
         compact_home_enabled: false,
         hide_ccs_import_button: false,
@@ -368,8 +365,6 @@ export const useAppStore = defineStore('app', () => {
         backend_mode_enabled: false,
         passkey_enabled: false,
         version: siteVersion.value,
-        points_system_enabled: false,
-        points_system_menu_label: '积分中心',
         balance_low_notify_enabled: false,
         account_quota_notify_enabled: false,
         balance_low_notify_threshold: 0,
@@ -458,7 +453,6 @@ export const useAppStore = defineStore('app', () => {
     contactInfo,
     apiBaseUrl,
     docUrl,
-    qqGroupUrl,
     cachedPublicSettings,
 
     // Version state

@@ -6,13 +6,13 @@
 #
 # Usage:
 #   1. Copy .env.example to .env and configure database/redis connection
-#   2. docker compose -f docker-compose.standalone.yml up -d
+#   2. docker-compose -f docker-compose.standalone.yml up -d
 #   3. Access: http://localhost:8080
 # =============================================================================
 
 services:
   sub2api:
-    image: ${SUB2API_IMAGE:-ghcr.io/hxly520/sub2api:latest}
+    image: weishaw/sub2api:latest
     container_name: sub2api
     restart: unless-stopped
     security_opt:
@@ -84,20 +84,6 @@ services:
       # =======================================================================
       - JWT_SECRET=${JWT_SECRET:-}
       - JWT_EXPIRE_HOUR=${JWT_EXPIRE_HOUR:-24}
-
-      # =======================================================================
-      # Independent Points System (optional)
-      # =======================================================================
-      - POINTS_SYSTEM_ENABLED=${POINTS_SYSTEM_ENABLED:-false}
-      - POINTS_SYSTEM_PUBLIC_URL=${POINTS_SYSTEM_PUBLIC_URL:-}
-      - POINTS_SYSTEM_MENU_LABEL=${POINTS_SYSTEM_MENU_LABEL:-积分中心}
-      - POINTS_SYSTEM_PREVIEW_USER_IDS=${POINTS_SYSTEM_PREVIEW_USER_IDS:-}
-      - POINTS_SYSTEM_LAUNCH_KEY_ID=${POINTS_SYSTEM_LAUNCH_KEY_ID:-launch-v1}
-      - POINTS_SYSTEM_LAUNCH_SECRET=${POINTS_SYSTEM_LAUNCH_SECRET:-}
-      - POINTS_SYSTEM_CREDIT_KEY_ID=${POINTS_SYSTEM_CREDIT_KEY_ID:-credit-v1}
-      - POINTS_SYSTEM_CREDIT_SECRET=${POINTS_SYSTEM_CREDIT_SECRET:-}
-      - POINTS_SYSTEM_LAUNCH_TTL_SECONDS=${POINTS_SYSTEM_LAUNCH_TTL_SECONDS:-60}
-      - POINTS_SYSTEM_CLOCK_SKEW_SECONDS=${POINTS_SYSTEM_CLOCK_SKEW_SECONDS:-60}
 
       # =======================================================================
       # Setup Configuration

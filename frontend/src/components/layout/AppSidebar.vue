@@ -711,18 +711,11 @@ const purchaseNavLabel = computed(() => {
 })
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
-// The points policy can change independently at the next natural-day boundary.
-// Only the authenticated, policy-aware server decision may expose this entry;
-// public settings and persisted user data are not authorization evidence.
-const flagPointsSystem = () => authStore.user?.points_system_access === true
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const flagMCP = makeSidebarFlag(FeatureFlags.mcp)
 const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
-const pointsMenuLabel = computed(() =>
-  appStore.cachedPublicSettings?.points_system_menu_label?.trim() || t('nav.pointsCenter')
-)
 
 // 简易模式不显示管理员的个人区，两种布局仍使用相同的渠道入口和开关。
 function channelNavItems(): NavItem[] {
@@ -746,7 +739,6 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
     { path: '/batch-image', label: t('nav.batchImage'), icon: BatchImageIcon, hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: true },
-    { path: '/points', label: pointsMenuLabel.value, icon: GiftIcon, featureFlag: flagPointsSystem },
     ...channelNavItems(),
     { path: '/subscriptions', label: t('nav.mySubscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/purchase', label: purchaseNavLabel.value, icon: RechargeSubscriptionIcon, hideInSimpleMode: true, featureFlag: flagPayment },
@@ -872,7 +864,6 @@ const adminNavItems = computed((): NavItem[] => {
     filtered.push(...applyFeatureFlags(channelNavItems()))
     if (flagMCP()) filtered.push({ path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon })
     filtered.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
-    filtered.push({ path: '/admin/settings/points', label: t('nav.pointsSettings'), icon: GiftIcon })
     for (const cm of customMenuItemsForAdmin.value) {
       filtered.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
     }
@@ -880,7 +871,6 @@ const adminNavItems = computed((): NavItem[] => {
   }
 
   visible.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
-  visible.push({ path: '/admin/settings/points', label: t('nav.pointsSettings'), icon: GiftIcon })
   for (const cm of customMenuItemsForAdmin.value) {
     visible.push({ path: `/custom/${cm.id}`, label: cm.label, icon: null, iconSvg: cm.icon_svg })
   }
@@ -983,9 +973,6 @@ watch(
 
 onMounted(() => {
   void refreshBatchImageAccess()
-  if (authStore.user && authStore.user.points_system_access === undefined) {
-    void authStore.refreshUser().catch(() => undefined)
-  }
   if (isAdmin.value) {
     adminSettingsStore.fetch()
   }

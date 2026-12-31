@@ -185,6 +185,7 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'modelPlaza.title'
     }
   },
+
   // ==================== User Routes ====================
   {
     path: '/',
@@ -408,18 +409,6 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
-    path: '/points',
-    name: 'PointsCenter',
-    component: () => import('@/views/user/PointsPortalView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: false,
-      requiresPointsSystem: true,
-      title: 'Points Center',
-      titleKey: 'nav.pointsCenter',
-    }
-  },
-  {
     path: '/custom/:id',
     name: 'CustomPage',
     component: () => import('@/views/user/CustomPageView.vue'),
@@ -446,17 +435,6 @@ const routes: RouteRecordRaw[] = [
       title: 'Admin Dashboard',
       titleKey: 'admin.dashboard.title',
       descriptionKey: 'admin.dashboard.description'
-    }
-  },
-  {
-    path: '/admin/settings/points',
-    name: 'AdminPointsSettings',
-    component: () => import('@/views/admin/PointsSettingsView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: true,
-      title: 'Points System',
-      titleKey: 'nav.pointsSettings',
     }
   },
   {
@@ -961,17 +939,6 @@ router.beforeEach(async (to, _from, next) => {
     }
   }
 
-  // The effective points policy can change at the next natural-day boundary.
-  // Re-resolve it on every points navigation so a stale user object cannot
-  // reopen a page that the policy console has just closed.
-  if (to.meta.requiresPointsSystem && authStore.user) {
-    try {
-      await authStore.refreshUser()
-    } catch (error) {
-      console.warn('Failed to refresh policy-aware points access in route guard', error)
-    }
-  }
-
   // Only an explicit value from successfully loaded settings can disable a route.
   // A transient settings failure is unknown state, not a confirmed feature toggle.
   if (
@@ -987,14 +954,6 @@ router.beforeEach(async (to, _from, next) => {
     to.meta.requiresRiskControl &&
     appStore.publicSettingsLoaded &&
     appStore.cachedPublicSettings?.risk_control_enabled === false
-  ) {
-    next(authStore.isAdmin ? '/admin/settings' : '/dashboard')
-    return
-  }
-
-  if (
-    to.meta.requiresPointsSystem &&
-    authStore.user?.points_system_access !== true
   ) {
     next(authStore.isAdmin ? '/admin/settings' : '/dashboard')
     return

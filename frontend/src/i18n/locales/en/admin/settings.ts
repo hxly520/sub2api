@@ -12,7 +12,6 @@ export default {
         email: 'Email',
         backup: 'Backup',
         payment: 'Payment',
-        points: 'Points',
       },
       features: {
         channelMonitor: {
@@ -679,7 +678,7 @@ export default {
         siteNamePlaceholder: 'Sub2API',
         siteNameHint: 'Displayed in emails and page titles',
         siteSubtitle: 'Site Subtitle',
-        siteSubtitlePlaceholder: 'API Service Management Console',
+        siteSubtitlePlaceholder: 'Subscription to API Conversion Platform',
         siteSubtitleHint: 'Displayed on login and register pages',
         apiBaseUrl: 'API Base URL',
         apiBaseUrlPlaceholder: 'https://api.example.com',
@@ -712,14 +711,10 @@ export default {
         docUrl: 'Documentation URL',
         docUrlPlaceholder: 'https://docs.example.com',
         docUrlHint: 'Link to your documentation site. Leave empty to hide the documentation link.',
-        qqGroupUrl: 'Join QQ Group URL',
-        qqGroupUrlHint: 'Shown to the left of Docs in the top bar. Leave empty to hide it. Only http:// and https:// URLs are allowed.',
-        qqGroupUrlPlaceholder: 'https://qm.qq.com/...',
-        qqGroupUrlInvalid: 'The QQ group URL must be a valid http:// or https:// address.',
         siteLogo: 'Site Logo',
         uploadImage: 'Upload Image',
         remove: 'Remove',
-        logoHint: 'PNG, JPG, WebP, or GIF. Max 300KB. Recommended: 80x80px square image.',
+        logoHint: 'PNG, JPG, or SVG. Max 300KB. Recommended: 80x80px square image.',
         logoSizeError: 'Image size exceeds 300KB limit ({size}KB)',
         logoTypeError: 'Please select an image file',
         logoReadError: 'Failed to read the image file',
@@ -876,8 +871,6 @@ export default {
         callbackBaseUrl: 'Callback Base URL',
         field_privateKey: 'Private Key',
         field_publicKey: 'Public Key',
-        field_merchantPrivateKey: 'Merchant Private Key',
-        field_platformPublicKey: 'Platform Public Key',
         field_mpAppId: 'MP App ID',
         field_mchId: 'Merchant ID',
         field_apiV3Key: 'API v3 Key',
@@ -975,6 +968,7 @@ export default {
         supportedTypesHint: 'Comma-separated, e.g. alipay,wxpay',
         refundEnabled: 'Allow Refund',
         allowUserRefund: 'Allow User Refund',
+        enableConflict: '{method} already has an enabled provider instance: {provider}. Disable the existing instance before switching.',
       },
       balanceNotify: {
         title: 'Balance Low Notification',
@@ -1336,12 +1330,6 @@ export default {
         upstreamCostWeight: 'Billing rate',
         previousResponseWeight: 'previous_response sticky',
         sessionStickyWeight: 'session_hash sticky'
-      },
-      openaiFirstResponse: {
-        title: 'OpenAI first-token optimization',
-        description: 'Applies globally. When enabled, streaming TTFT ends when the final successful account returns upstream 2xx headers, excluding routing, failed failovers, and failed requests. When disabled, TTFT ends at the first real semantic output. It never fabricates tokens, replays requests, or changes billing or total duration.',
-        timeout: 'Compatibility setting (ms)',
-        timeoutHint: 'Safe mode no longer uses this value to cancel upstream requests.'
       },
       usageRecords: {
         title: 'Usage Records',

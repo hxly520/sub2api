@@ -11,18 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
-
-func pointsSystemMenuLabel(cfg *config.Config) string {
-	if cfg != nil {
-		if label := strings.TrimSpace(cfg.PointsSystem.MenuLabel); label != "" {
-			return label
-		}
-	}
-	return "积分中心"
-}
 
 func normalizeLoginAgreementMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -163,20 +153,6 @@ func (s *SettingService) GetFrontendURL(ctx context.Context) string {
 	return s.cfg.Server.FrontendURL
 }
 
-// GetAPIBaseURL returns the configured public API origin used in client-facing
-// media URLs. An empty value means callers should use the current request
-// origin for the response without persisting that untrusted Host value.
-func (s *SettingService) GetAPIBaseURL(ctx context.Context) string {
-	if s == nil || s.settingRepo == nil {
-		return ""
-	}
-	val, err := s.settingRepo.GetValue(ctx, SettingKeyAPIBaseURL)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimRight(strings.TrimSpace(val), "/")
-}
-
 // GetPublicSettings 获取公开设置（无需登录）
 func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings, error) {
 	keys := []string{
@@ -210,7 +186,6 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyAPIBaseURL,
 		SettingKeyContactInfo,
 		SettingKeyDocURL,
-		SettingKeyQQGroupURL,
 		SettingKeyHomeContent,
 		SettingKeyCompactHomeEnabled,
 		SettingKeyHideCcsImportButton,
@@ -318,10 +293,6 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 	if loginAgreementUpdatedAt == "" {
 		loginAgreementUpdatedAt = defaultLoginAgreementDate
 	}
-	siteLogo := ""
-	if parsedSiteLogo, parseErr := ParseSiteLogoDataURI(settings[SettingKeySiteLogo]); parseErr == nil && parsedSiteLogo != nil {
-		siteLogo = parsedSiteLogo.DataURI
-	}
 
 	var balanceLowNotifyThreshold float64
 	if v, err := strconv.ParseFloat(settings[SettingKeyBalanceLowNotifyThreshold], 64); err == nil && v >= 0 {
@@ -354,12 +325,11 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaPrefix:                 settings[SettingKeyAliyunCaptchaPrefix],
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
-		SiteLogo:                            siteLogo,
-		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "API Service Management Console"),
+		SiteLogo:                            settings[SettingKeySiteLogo],
+		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
 		APIBaseURL:                          settings[SettingKeyAPIBaseURL],
 		ContactInfo:                         settings[SettingKeyContactInfo],
 		DocURL:                              settings[SettingKeyDocURL],
-		QQGroupURL:                          strings.TrimSpace(settings[SettingKeyQQGroupURL]),
 		HomeContent:                         settings[SettingKeyHomeContent],
 		CompactHomeEnabled:                  settings[SettingKeyCompactHomeEnabled] == "true",
 		HideCcsImportButton:                 settings[SettingKeyHideCcsImportButton] == "true",
@@ -383,8 +353,6 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		OIDCOAuthProviderName:               oidcProviderName,
 		GitHubOAuthEnabled:                  gitHubEnabled,
 		GoogleOAuthEnabled:                  googleEnabled,
-		PointsSystemEnabled:                 s.cfg != nil && s.cfg.PointsSystem.Active(),
-		PointsSystemMenuLabel:               pointsSystemMenuLabel(s.cfg),
 		BalanceLowNotifyEnabled:             settings[SettingKeyBalanceLowNotifyEnabled] == "true",
 		AccountQuotaNotifyEnabled:           settings[SettingKeyAccountQuotaNotifyEnabled] == "true",
 		BalanceLowNotifyThreshold:           balanceLowNotifyThreshold,
@@ -622,7 +590,6 @@ type PublicSettingsInjectionPayload struct {
 	APIBaseURL                          string                   `json:"api_base_url"`
 	ContactInfo                         string                   `json:"contact_info"`
 	DocURL                              string                   `json:"doc_url"`
-	QQGroupURL                          string                   `json:"qq_group_url"`
 	HomeContent                         string                   `json:"home_content"`
 	CompactHomeEnabled                  bool                     `json:"compact_home_enabled"`
 	HideCcsImportButton                 bool                     `json:"hide_ccs_import_button"`
@@ -647,8 +614,6 @@ type PublicSettingsInjectionPayload struct {
 	PaymentEnabled                      bool                     `json:"payment_enabled"`
 	PaymentBalanceDisabled              bool                     `json:"payment_balance_disabled"`
 	Version                             string                   `json:"version"`
-	PointsSystemEnabled                 bool                     `json:"points_system_enabled"`
-	PointsSystemMenuLabel               string                   `json:"points_system_menu_label"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移），高峰时段等服务端本地时间窗口的展示标注用
 	ServerTimezone              string  `json:"server_timezone"`
 	ServerUTCOffset             string  `json:"server_utc_offset"`
@@ -720,7 +685,6 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		APIBaseURL:                          settings.APIBaseURL,
 		ContactInfo:                         settings.ContactInfo,
 		DocURL:                              settings.DocURL,
-		QQGroupURL:                          settings.QQGroupURL,
 		HomeContent:                         settings.HomeContent,
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
 		HideCcsImportButton:                 settings.HideCcsImportButton,
@@ -745,8 +709,6 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		PaymentEnabled:                      settings.PaymentEnabled,
 		PaymentBalanceDisabled:              settings.PaymentBalanceDisabled,
 		Version:                             s.version,
-		PointsSystemEnabled:                 settings.PointsSystemEnabled,
-		PointsSystemMenuLabel:               settings.PointsSystemMenuLabel,
 		ServerTimezone:                      timezone.Name(),
 		ServerUTCOffset:                     timezone.UTCOffset(),
 		BalanceLowNotifyEnabled:             settings.BalanceLowNotifyEnabled,
@@ -819,9 +781,8 @@ func safeRawJSONArray(raw string) json.RawMessage {
 	return json.RawMessage("[]")
 }
 
-// GetFrameSrcOrigins returns deduplicated http(s) origins used by embedded
-// application pages. The configured points service is included even while its
-// user switch is disabled because administrators still need its policy console.
+// GetFrameSrcOrigins returns deduplicated http(s) origins from home_content URL,
+// purchase_subscription_url, and all custom_menu_items URLs. Used by the router layer for CSP frame-src injection.
 func (s *SettingService) GetFrameSrcOrigins(ctx context.Context) ([]string, error) {
 	settings, err := s.GetPublicSettings(ctx)
 	if err != nil {
@@ -838,10 +799,6 @@ func (s *SettingService) GetFrameSrcOrigins(ctx context.Context) ([]string, erro
 				origins = append(origins, origin)
 			}
 		}
-	}
-
-	if s.cfg != nil {
-		addOrigin(s.cfg.PointsSystem.PublicURL)
 	}
 
 	// home content URL (when home_content is set to a URL for iframe embedding)

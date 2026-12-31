@@ -56,12 +56,6 @@ declare module 'vue-router' {
     requiresRiskControl?: boolean
 
     /**
-     * Whether this route requires the independent points system integration.
-     * @default false
-     */
-    requiresPointsSystem?: boolean
-
-    /**
      * 是否要求订阅功能开关（subscription_enabled，opt-out）未被显式关闭
      * @default false
      */

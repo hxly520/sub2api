@@ -43,7 +43,7 @@ func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient)
 	return svc, nil
 }
 
-// ProvideUpdateService creates UpdateService with BuildInfo.
+// ProvideUpdateService creates UpdateService with BuildInfo
 func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, buildInfo BuildInfo) *UpdateService {
 	return NewUpdateService(cache, githubClient, buildInfo.Version, buildInfo.BuildType)
 }
@@ -878,11 +878,6 @@ func ProvideAPIKeyService(
 	return svc
 }
 
-// ProvidePointsBridgeService exposes the concrete cache to Wire while retaining the testable bridge interface.
-func ProvidePointsBridgeService(repo PointsBridgeRepository, billingCache *BillingCacheService, cfg *config.Config) *PointsBridgeService {
-	return NewPointsBridgeService(repo, billingCache, cfg)
-}
-
 // ProviderSet is the Wire provider set for all services
 var ProviderSet = wire.NewSet(
 	// Core services
@@ -1009,7 +1004,6 @@ var ProviderSet = wire.NewSet(
 	ProvidePaymentConfigService,
 	ProvidePaymentService,
 	ProvidePaymentOrderExpiryService,
-	ProvidePointsBridgeService,
 	ProvideBalanceNotifyService,
 	ProvideChannelMonitorService,
 	ProvideChannelMonitorRunner,

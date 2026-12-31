@@ -331,7 +331,6 @@
     <div
       v-if="tokenTooltipVisible"
       ref="tokenTooltipEl"
-      data-testid="token-tooltip"
       class="fixed z-[9999] pointer-events-none"
       :style="{
         left: tokenTooltipPosition.x + 'px',
@@ -426,7 +425,6 @@
     <div
       v-if="tooltipVisible"
       ref="tooltipEl"
-      data-testid="cost-tooltip"
       class="fixed z-[9999] pointer-events-none"
       :style="{
         left: tooltipPosition.x + 'px',

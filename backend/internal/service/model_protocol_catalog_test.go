@@ -338,13 +338,9 @@ func TestCommandCodeGatewayPassesThroughCatalogProtocols(t *testing.T) {
 		url  string
 		body []byte
 	}
-	forwardCall := 0
 	forward := func(t *testing.T, ingress routingMatrixIngress, model string, catalog map[string][]string) observation {
 		t.Helper()
-		// Consecutive calls can share a timestamp on coarse-resolution clocks.
-		// Keep each catalog fixture isolated even when time.Now does not advance.
-		forwardCall++
-		base := fmt.Sprintf("http://cc-%s-%d-%d.example", strings.ReplaceAll(t.Name(), "/", "-"), time.Now().UnixNano(), forwardCall)
+		const base = "http://cc-passthrough.example"
 		account := commandCodeTestAccount(12)
 		account.Credentials["api_base_urls"] = map[string]any{
 			APIProtocolChatCompletions: base + "/provider/v1",

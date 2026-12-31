@@ -22,15 +22,6 @@ export { totpAPI } from './totp'
 export { passkeyAPI, type PasskeyCredentialSummary } from './passkey'
 export { default as announcementsAPI } from './announcements'
 export { channelMonitorUserAPI } from './channelMonitor'
-export {
-  createPointsLaunch,
-  getPointsBridgeStatus,
-  getPointsUserAccess,
-  type PointsBridgeStatus,
-  type PointsLaunchRequest,
-  type PointsLaunchResponse,
-  type PointsUserAccess,
-} from './points'
 
 // Admin APIs
 export { adminAPI } from './admin'

@@ -201,6 +201,30 @@ class ReleaseMatrixTest(unittest.TestCase):
                     self.assertIn('fixturehub/sub2api:9.8', log)
                     self.assertIn('ghcr.io/exampleowner/sub2api:9', log)
 
+    def test_private_images_leave_rolling_aliases_unchanged(self):
+        fake_bin = Path('bin')
+        fake_bin.mkdir()
+        docker = fake_bin / 'docker'
+        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
+        docker.chmod(0o755)
+        version = '0.2.32-52t.2'
+        ghcr = 'ghcr.io/exampleowner/sub2api'
+        for simple in (False, True):
+            with self.subTest(simple=simple):
+                log_path = Path(f'private-{simple}.log').resolve()
+                env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
+                       'DOCKER_LOG': str(log_path), 'RUNNER_TEMP': self.temp.name,
+                       'RELEASE_VERSION': version, 'RELEASE_SHA': 'a' * 40,
+                       'GITHUB_REPOSITORY': 'ExampleOwner/sub2api', 'DRY_RUN': 'false',
+                       'SIMPLE_RELEASE': str(simple).lower(), 'DOCKERHUB_USERNAME': 'fixturehub'}
+                subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
+                commands = log_path.read_text().split()
+                output_tags = [commands[i + 1] for i, arg in enumerate(commands) if arg == '--tag']
+                registries = [ghcr] if simple else [ghcr, 'fixturehub/sub2api']
+                suffixes = ['', '-amd64'] if simple else ['', '-amd64', '-arm64']
+                self.assertCountEqual(output_tags, [f'{registry}:{version}{suffix}'
+                                                    for registry in registries for suffix in suffixes])
+
 
 
 if __name__ == '__main__':

@@ -124,7 +124,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.cfg.Gateway.MaxLineSize
 	}
-	firstTokenMs := openAIFirstTokenAccepted(c)
+	var firstTokenMs *int
 	ttftMode := s.openAITTFTMode(ctx)
 	firstOutputProgressObserved := false
 	bufferedWriter := bufio.NewWriterSize(w, 4*1024)
@@ -2245,25 +2245,6 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 		return payload, false
 	}
 	updated := payload
-	// Keep the official response.failed shape while sanitizing only the
-	// client-facing message.  Upstream URLs, credentials, and stack details
-	// must never be echoed to API clients; operators still retain the original
-	// diagnostic in the internal/ops log path.
-	for _, path := range []string{"response.error.message", "error.message", "message"} {
-		message := gjson.GetBytes(updated, path)
-		if message.Type != gjson.String {
-			continue
-		}
-		clientMessage := sanitizeClientUpstreamErrorMessage(message.String())
-		if clientMessage == message.String() {
-			continue
-		}
-		next, err := sjson.SetBytes(updated, path, clientMessage)
-		if err != nil {
-			return payload, false
-		}
-		updated = next
-	}
 	// 容量降载码对 Codex CLI 是致命错误；事件既然要写给客户端（failover 已不可用），
 	// 就改写为客户端可重试的错误码。error 帧与 response.failed 都要改：上游降载
 	// 总是先推 error 帧再收 failed，两帧携带同一个错误。

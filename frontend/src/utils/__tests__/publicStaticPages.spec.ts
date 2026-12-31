@@ -31,8 +31,10 @@ describe.each([
     }
   })
 
-  it('does not reference the retired service domain', () => {
-    expect(html).not.toContain('gpt-codex.top')
+  it('does not reference retired services', () => {
+    expect(html).not.toMatch(/gpt-codex\.top|video\.52token\.org|key\.52token\.org/)
+    expect(document.body.textContent || '').not.toMatch(/积分|签到|额度卡|提链/)
+    expect(document.querySelectorAll('a[href*="/points"], a[href*="/checkin"]')).toHaveLength(0)
   })
 
   it('uses calc for subtraction inside CSS math functions', () => {
@@ -101,10 +103,9 @@ describe('public help center entry contract', () => {
   const html = readPublicPage('deploy/public-help/index.html')
   const document = new JSDOM(html).window.document
 
-  it('preserves the beginner, points and technical help journeys', () => {
+  it('preserves the beginner, workbench and technical help journeys', () => {
     for (const id of [
       'start',
-      'points',
       'security',
       'endpoints',
       'clients',
@@ -122,7 +123,13 @@ describe('public help center entry contract', () => {
         link.getAttribute('href'),
       ),
     )
-    for (const entryPoint of ['/points', '/login', '#start', '#points', '#clients']) {
+    for (const entryPoint of [
+      '/login',
+      '#start',
+      '#image-api',
+      '#clients',
+      'https://image.52token.org/',
+    ]) {
       expect(hrefs).toContain(entryPoint)
     }
   })
@@ -138,14 +145,20 @@ describe('public help center entry contract', () => {
     }
   })
 
-  it('publishes the reward ceiling without exposing the administrator tier table', () => {
-    const copy = document.body.textContent || ''
-    expect(copy).toContain('最高可达昨日实际消费金额的 10%')
-    expect(copy).toContain('并非每次签到固定获得 10%')
-    expect(copy).toContain('00:05')
-    for (const privateTier of ['1%-5%', '2%-5%', '3%-5%', '4%-5%']) {
-      expect(copy).not.toContain(privateTier)
+  it('documents official image and video routes without promising private behavior', () => {
+    const image = document.querySelector('#image-api')?.textContent || ''
+    const video = document.querySelector('#video-api')?.textContent || ''
+    for (const endpoint of ['/v1/images/generations', '/v1/images/edits']) {
+      expect(image).toContain(endpoint)
     }
+    for (const endpoint of [
+      '/v1/videos',
+      '/v1/videos/{id}/content',
+      '/api/v3/contents/generations/tasks',
+    ]) {
+      expect(video).toContain(endpoint)
+    }
+    expect(html).not.toMatch(/video\.52token\.org|Idempotency-Key|\/v1\/image-content/)
   })
 
   it('preserves the existing blue theme and same-origin uploaded brand logo', () => {
@@ -159,14 +172,16 @@ describe('public help center entry contract', () => {
   })
 
   it('does not reintroduce removed product pages, links or sales copy', () => {
-    for (const id of ['link-cards', 'card-users', 'distribution']) {
+    for (const id of ['points', 'checkin', 'link-cards', 'card-users', 'distribution']) {
       expect(document.getElementById(id)).toBeNull()
     }
-    expect(html).not.toMatch(/提链|额度卡|分销|发货|key\.52token\.org|CARD_KEY/)
+    expect(html).not.toMatch(/积分|签到|提链|额度卡|分销|发货|key\.52token\.org|CARD_KEY/)
     const hrefs = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).map(
       (link) => link.getAttribute('href') || '',
     )
-    expect(hrefs.some((href) => /link-cards|quota-card|\/card(?:$|[/?#])/.test(href))).toBe(false)
+    expect(
+      hrefs.some((href) => /(?:^|[\/#])(?:points|checkin|link-cards|quota-card|card)(?:$|[/?#])/.test(href)),
+    ).toBe(false)
   })
 })
 
@@ -190,5 +205,31 @@ describe('public static page Nginx security contract', () => {
     "frame-ancestors 'none'",
   ])('retains the restrictive %s directive', (directive) => {
     expect(securityHeaders).toContain(directive)
+  })
+})
+
+describe('workbench Nginx template', () => {
+  const config = readPublicPage('deploy/nginx/image.52token.org.conf.example')
+  const locations = Array.from(config.matchAll(/location ~ (\S+) \{/g), (match) => match[1])
+  const allow = new RegExp(locations[0])
+  const reject = new RegExp(locations[1])
+
+  it('keeps only the workbench image and models routes on the Sub2API origin', () => {
+    for (const path of ['/v1/images/generations', '/v1/images/edits', '/v1/models']) {
+      expect(allow.test(path)).toBe(true)
+    }
+    for (const path of [
+      '/v1/images/generations/async',
+      '/v1/images/tasks/example',
+      '/v1/videos',
+      '/v1/image-content/example',
+      '/api/v3/contents/generations/tasks',
+      '/api/v1/settings/public',
+    ]) {
+      expect(allow.test(path)).toBe(false)
+      expect(reject.test(path)).toBe(true)
+    }
+    expect(config.match(/proxy_pass http:\/\/127\.0\.0\.1:8080;/g)).toHaveLength(1)
+    expect(config).toContain('proxy_pass http://127.0.0.1:15731;')
   })
 })

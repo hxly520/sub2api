@@ -99,14 +99,6 @@ func (s *SettingService) refreshCachedSettingsAfterWrite(ctx context.Context, se
 }
 
 func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, settings *SystemSettings) (map[string]string, error) {
-	parsedSiteLogo, err := ParseSiteLogoDataURI(settings.SiteLogo)
-	if err != nil {
-		return nil, infraerrors.BadRequest("INVALID_SITE_LOGO", err.Error())
-	}
-	settings.SiteLogo = ""
-	if parsedSiteLogo != nil {
-		settings.SiteLogo = parsedSiteLogo.DataURI
-	}
 	if err := s.validateDefaultSubscriptionGroups(ctx, settings.DefaultSubscriptions); err != nil {
 		return nil, err
 	}
@@ -132,12 +124,6 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		return nil, err
 	}
 	if err := s.normalizeOpenAIAdvancedSchedulerOverrides(settings); err != nil {
-		return nil, err
-	}
-	if settings.OpenAIFirstResponseTimeoutMS == 0 {
-		settings.OpenAIFirstResponseTimeoutMS = openAIFirstResponseTimeoutDefaultMS
-	}
-	if err := validateOpenAIFirstResponseTimeoutMS(settings.OpenAIFirstResponseTimeoutMS); err != nil {
 		return nil, err
 	}
 	settings.PaymentVisibleMethodAlipaySource = alipaySource
@@ -356,7 +342,6 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyAPIBaseURL] = settings.APIBaseURL
 	updates[SettingKeyContactInfo] = settings.ContactInfo
 	updates[SettingKeyDocURL] = settings.DocURL
-	updates[SettingKeyQQGroupURL] = strings.TrimSpace(settings.QQGroupURL)
 	updates[SettingKeyHomeContent] = settings.HomeContent
 	updates[SettingKeyCompactHomeEnabled] = strconv.FormatBool(settings.CompactHomeEnabled)
 	updates[SettingKeyHideCcsImportButton] = strconv.FormatBool(settings.HideCcsImportButton)
@@ -540,8 +525,6 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyOpenAIAdvancedSchedulerWeightUpstreamCost] = settings.OpenAIAdvancedSchedulerWeightUpstreamCost
 	updates[SettingKeyOpenAIAdvancedSchedulerWeightPreviousResponse] = settings.OpenAIAdvancedSchedulerWeightPreviousResponse
 	updates[SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky] = settings.OpenAIAdvancedSchedulerWeightSessionSticky
-	updates[SettingKeyOpenAIFirstResponseEnabled] = strconv.FormatBool(settings.OpenAIFirstResponseEnabled)
-	updates[SettingKeyOpenAIFirstResponseTimeoutMS] = strconv.Itoa(settings.OpenAIFirstResponseTimeoutMS)
 
 	// 余额、订阅到期与账号限额通知
 	updates[SettingKeyBalanceLowNotifyEnabled] = strconv.FormatBool(settings.BalanceLowNotifyEnabled)
@@ -790,7 +773,6 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 		}),
 		expiresAt: time.Now().Add(openAIAdvancedSchedulerSettingCacheTTL).UnixNano(),
 	})
-	invalidateOpenAIFirstResponseRuntimeConfigCache()
 	// Invalidate the quota auto-pause cache and let the next read trigger a fresh load.
 	// We can't know from here whether ops_advanced_settings was also touched, so be
 	// defensive: store an expired entry — GetOpenAIQuotaAutoPauseSettings will serve

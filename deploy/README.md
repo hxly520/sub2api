@@ -1,12 +1,5 @@
 # Sub2API Deployment Files
 
-> **52Token private fork:** production must pin an approved
-> `ghcr.io/hxly520/sub2api:<version>` tag or digest through `SUB2API_IMAGE`.
-> The current `v0.2.5-52t.1` candidate contains private migrations and product
-> modules, so it must be deployed with Compose after a database backup; do not
-> use the upstream one-click installer or the in-app binary updater for this
-> candidate. See [`../docs/PRIVATE_RELEASE_RUNBOOK_CN.md`](../docs/PRIVATE_RELEASE_RUNBOOK_CN.md).
-
 This directory contains files for deploying Sub2API on Linux servers and Apple-silicon Macs.
 
 ## Deployment Methods
@@ -34,10 +27,6 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 | `sub2api-datamanagementd.service` | datamanagementd systemd service unit file |
 | `DATAMANAGEMENTD_CN.md` | datamanagementd 部署与联动说明（中文） |
 | `config.example.yaml` | Example configuration file |
-| `public-landing/index.html` | Script-free public service entry page |
-| `public-help/index.html` | Public help and client configuration guide |
-| `nginx/52token-public-root.inc.example` | Exact-match public root locations |
-| `nginx/52token-public-help.inc.example` | Help-page locations and retired download rules |
 | `EDGE_SECURITY.md` | Reverse proxy, CDN/WAF, trusted proxy, and ingress hardening guide |
 
 ---
@@ -138,17 +127,6 @@ docker compose -f docker-compose.local.yml logs -f sub2api
 | **docker-compose.yml** | Named volumes (/var/lib/docker/volumes/) | ⚠️ Requires docker commands | Simple setup, don't need migration |
 
 **Recommendation:** Use `docker-compose.local.yml` (deployed by `docker-deploy.sh`) for easier data management and migration.
-
-### Legacy `docker-compose` command
-
-Docker Compose v2 uses `docker compose`. Existing operator scripts that still
-call `docker-compose` can install the repository wrapper without recreating or
-restarting any container:
-
-```bash
-sudo install -m 0755 docker-compose-compat.sh /usr/local/bin/docker-compose
-docker-compose --version
-```
 
 ### How Auto-Setup Works
 

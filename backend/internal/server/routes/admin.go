@@ -88,7 +88,7 @@ func RegisterAdminRoutes(
 		registerOpsRoutes(admin, h)
 
 		// 系统管理
-		registerSystemRoutes(admin, h, stepUpAuth)
+		registerSystemRoutes(admin, h)
 
 		// 订阅管理
 		registerSubscriptionRoutes(admin, h)
@@ -132,10 +132,6 @@ func RegisterAdminRoutes(
 
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
-
-		points := admin.Group("/points")
-		points.GET("/status", h.Points.StatusAdmin)
-		points.POST("/launch", gin.HandlerFunc(stepUpAuth), h.Points.LaunchAdmin)
 	}
 }
 
@@ -680,16 +676,15 @@ func registerBackupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAut
 	}
 }
 
-func registerSystemRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+func registerSystemRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	system := admin.Group("/system")
 	{
 		system.GET("/version", h.Admin.System.GetVersion)
 		system.GET("/check-updates", h.Admin.System.CheckUpdates)
 		system.GET("/rollback-versions", h.Admin.System.GetRollbackVersions)
-		// Binary replacement and process control are privileged supply-chain actions.
-		system.POST("/update", gin.HandlerFunc(stepUpAuth), h.Admin.System.PerformUpdate)
-		system.POST("/rollback", gin.HandlerFunc(stepUpAuth), h.Admin.System.Rollback)
-		system.POST("/restart", gin.HandlerFunc(stepUpAuth), h.Admin.System.RestartService)
+		system.POST("/update", h.Admin.System.PerformUpdate)
+		system.POST("/rollback", h.Admin.System.Rollback)
+		system.POST("/restart", h.Admin.System.RestartService)
 	}
 }
 

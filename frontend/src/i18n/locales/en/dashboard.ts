@@ -623,9 +623,6 @@ export default {
     empty: 'No available channels',
     noModels: 'No models configured',
     noPricing: 'Pricing not configured',
-    modelCount: '{count} models',
-    showAllModels: 'Show all {count} models',
-    collapseModels: 'Collapse models',
     exclusive: 'Exclusive',
     public: 'Public',
     exclusiveTooltip: 'Exclusive groups granted to you by an admin',
@@ -657,7 +654,7 @@ export default {
       perRequestPrice: 'Per Request',
       intervals: 'Tiered Pricing',
       unitPerMillion: '/ 1M tokens',
-      unitPerRequest: '/ request',
+      unitPerRequest: '/ request'
     }
   },
 
