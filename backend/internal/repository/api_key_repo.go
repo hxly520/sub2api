@@ -65,7 +65,9 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 		SetName(key.Name).
 		SetStatus(key.Status).
 		SetNillableGroupID(key.GroupID).
-		SetFallbackGroupIds(append([]int64(nil), key.FallbackGroupIDs...)).
+		// The database stores this field as a JSON array. Appending to a nil
+		// slice would encode JSON null and violate the migration's array check.
+		SetFallbackGroupIds(append([]int64{}, key.FallbackGroupIDs...)).
 		SetNillableLastUsedAt(key.LastUsedAt).
 		SetQuota(key.Quota).
 		SetQuotaUsed(key.QuotaUsed).
@@ -330,7 +332,7 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 		}
 	}
 	if fields.FallbackGroupIDs {
-		builder.SetFallbackGroupIds(append([]int64(nil), key.FallbackGroupIDs...))
+		builder.SetFallbackGroupIds(append([]int64{}, key.FallbackGroupIDs...))
 	}
 
 	// Expiration time
