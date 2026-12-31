@@ -437,7 +437,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			upstreamReq.Header.Set("session_id", generateSessionUUID(sessionKey))
 		}
 
-		attemptResp, doErr := s.doOpenAIUpstreamWithFirstTokenTiming(upstreamCtx, c, upstreamReq, proxyURL, account)
+		attemptResp, doErr := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		if doErr != nil {
 			attemptCancel()
 			if attemptResp != nil && attemptResp.Body != nil {
@@ -964,7 +964,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	state.IncludeUsage = true
 
 	var usage OpenAIUsage
-	firstTokenMs := openAIFirstTokenAccepted(c)
+	var firstTokenMs *int
 	firstChunk := true
 	clientDisconnected := false
 	clientOutputStarted := false
@@ -1023,10 +1023,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
 		if firstChunk {
 			firstChunk = false
-			if firstTokenMs == nil {
-				ms := int(time.Since(startTime).Milliseconds())
-				firstTokenMs = &ms
-			}
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
 		}
 		if countSearch {
 			searchCount += countGrokNativeSearchCallsInSSEDataDedup([]byte(payload), streamSearchSeen)

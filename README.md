@@ -18,17 +18,6 @@ English | [中文](README_CN.md) | [日本語](README_JA.md)
 
 </div>
 
-## 52Token Maintained Fork
-
-This is the `hxly520/sub2api` maintenance line. The current candidate is `0.2.18-52t.1`, based on upstream stable `v0.2.18` (`ac1b8f1271be0d674fa6f074403c1410f30a3a81`), using Go 1.27.3.
-
-- Link-card and public quota-card products are removed from the candidate, including pages, APIs, dedicated billing and deployment templates. Historical keys must fail closed, never bill the creator's standard balance.
-- Preserve points/check-in integration, existing image/video balance holds and settlement, media compatibility, TTFT optimization, Codex header guard, KeyingPay V2, and the current home/help/branding.
-- Gateway, protocol, generic billing, retries, cache and scheduling follow upstream. The original `194_link_cards.sql` and audit records remain immutable; the runner skips that retired migration by exact filename.
-- Publish only Sub2API's immutable GHCR image after exact-tag CI/security gates. The maintainer switches the production container manually; other services and production data are not changed by this release.
-
-Candidate source removal is not evidence of a completed production switch. See the [current release handoff](docs/RELEASE_V0_2_18_52T_1_CN.md) and [maintenance guide](docs/PRIVATE_CUSTOMIZATION_CN.md) for verified status.
-
 ## ⚠️ Important Notice
 
 Please read the following carefully before using this project:
@@ -248,8 +237,6 @@ Nginx drops headers containing underscores by default (e.g. `session_id`), which
 
 ## Deployment
 
-> This repository is the private `hxly520/sub2api` customization line. Production updates, private Releases, GHCR images, and rollback gates are defined in the [private release runbook](docs/PRIVATE_RELEASE_RUNBOOK_CN.md) and [deployment guide](deploy/README.md). Do not overwrite this build with the upstream installer.
-
 ### Method 1: Script Installation (Recommended)
 
 One-click installation script that downloads pre-built binaries from GitHub Releases.
@@ -264,12 +251,7 @@ One-click installation script that downloads pre-built binaries from GitHub Rele
 #### Installation Steps
 
 ```bash
-export UPDATE_REPOSITORY=hxly520/sub2api
-export UPDATE_GITHUB_TOKEN="$(gh auth token)"
-gh api -H "Accept: application/vnd.github.raw+json" \
-  "/repos/hxly520/sub2api/contents/deploy/install.sh?ref=main" > install.sh
-sudo --preserve-env=UPDATE_REPOSITORY,UPDATE_GITHUB_TOKEN bash install.sh install
-unset UPDATE_GITHUB_TOKEN
+curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash
 ```
 
 The script will:
@@ -319,7 +301,7 @@ sudo journalctl -u sub2api -f
 sudo systemctl restart sub2api
 
 # Uninstall
-sudo bash install.sh uninstall -y
+curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash -s -- uninstall -y
 ```
 
 ---
@@ -342,12 +324,7 @@ Use the automated deployment script for easy setup:
 mkdir -p sub2api-deploy && cd sub2api-deploy
 
 # Download and run deployment preparation script
-export UPDATE_REPOSITORY=hxly520/sub2api
-export UPDATE_GITHUB_TOKEN="$(gh auth token)"
-gh api -H "Accept: application/vnd.github.raw+json" \
-  "/repos/hxly520/sub2api/contents/deploy/docker-deploy.sh?ref=main" > docker-deploy.sh
-bash docker-deploy.sh
-unset UPDATE_GITHUB_TOKEN
+curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/docker-deploy.sh | bash
 
 # Start services
 docker compose up -d
@@ -369,7 +346,7 @@ If you prefer manual setup:
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/hxly520/sub2api.git
+git clone https://github.com/Wei-Shaw/sub2api.git
 cd sub2api/deploy
 
 # 2. Copy environment configuration
@@ -501,7 +478,7 @@ rm -rf data/ postgres_data/ redis_data/
 Apple-silicon Macs running macOS 26 can run the full Sub2API, PostgreSQL, and Redis stack with Apple `container` 1.1.0 or newer:
 
 ```bash
-git clone https://github.com/hxly520/sub2api.git
+git clone https://github.com/Wei-Shaw/sub2api.git
 cd sub2api/deploy
 ./apple-container.sh init
 ./apple-container.sh up
@@ -518,7 +495,7 @@ Build and run from source code for development or customization.
 
 #### Prerequisites
 
-- Go 1.27.0+
+- Go 1.21+
 - Node.js 18+
 - PostgreSQL 15+
 - Redis 7+
@@ -527,7 +504,7 @@ Build and run from source code for development or customization.
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/hxly520/sub2api.git
+git clone https://github.com/Wei-Shaw/sub2api.git
 cd sub2api
 
 # 2. Install pnpm (if not already installed)
@@ -984,3 +961,7 @@ Copyright (c) 2026 Wesley Liddick
 **If you find this project useful, please give it a star!**
 
 </div>
+
+## 52Token fork
+
+This fork keeps KeyingPay V2, an external image workbench, and the 52Token landing/help pages. See [maintenance scope](docs/PRIVATE_CUSTOMIZATION_CN.md) and [release runbook](docs/PRIVATE_RELEASE_RUNBOOK_CN.md).

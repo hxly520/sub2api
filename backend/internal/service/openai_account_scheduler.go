@@ -17,7 +17,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -38,20 +37,11 @@ const (
 )
 
 const (
-	openAIQuotaHeadroomNeutralFactor                    = 0.5
-	openAIQuotaHeadroomSecondaryLowRemain               = 0.10
-	openAIQuotaHeadroomSnapshotStaleAfter               = 8 * time.Hour
-	openAIUpstreamCostNeutralFactor                     = 0.5
-	defaultOpenAIOAuthSchedulingRateMultiplier          = 1.0
-	openAIAccountRuntimeProfileLimit                    = 8192
-	openAIAccountProfileMinTTFTSamples           uint64 = 3
-	openAIAccountSlowSuccessTTFTThresholdMs             = 15000
-	openAIAccountSlowSuccessConsecutiveThreshold        = 3
-	openAIAccountSlowSuccessPenaltyDuration             = 3 * time.Minute
-	openAIAccountRecentFailurePenaltyDuration           = 2 * time.Minute
-	openAIAccountSlowSuccessScoreMultiplier             = 0.35
-	openAIAccountRecentFailureScoreMultiplier           = 0.10
-	openAISelectionNearEqualScoreRatio                  = 0.02
+	openAIQuotaHeadroomNeutralFactor           = 0.5
+	openAIQuotaHeadroomSecondaryLowRemain      = 0.10
+	openAIQuotaHeadroomSnapshotStaleAfter      = 8 * time.Hour
+	openAIUpstreamCostNeutralFactor            = 0.5
+	defaultOpenAIOAuthSchedulingRateMultiplier = 1.0
 )
 
 type cachedOpenAIAdvancedSchedulerSetting struct {
@@ -103,7 +93,6 @@ type OpenAIAccountScheduleRequest struct {
 	// and compact_model_mapping; native remote compaction v2 leaves it false.
 	RequireCompact bool
 	ExcludedIDs    map[int64]struct{}
-	Profile        OpenAIAccountScheduleProfile
 }
 
 type OpenAIAccountScheduleDecision struct {
@@ -130,12 +119,11 @@ type OpenAIAccountSchedulerMetricsSnapshot struct {
 	AccountSwitchRate        float64
 	LoadSkewAvg              float64
 	RuntimeStatsAccountCount int
-	RuntimeStatsProfileCount int
 }
 
 type OpenAIAccountScheduler interface {
 	Select(ctx context.Context, req OpenAIAccountScheduleRequest) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error)
-	ReportResult(accountID int64, success bool, firstTokenMs *int, profiles ...OpenAIAccountScheduleProfile)
+	ReportResult(accountID int64, success bool, firstTokenMs *int)
 	ReportSwitch()
 	SnapshotMetrics() OpenAIAccountSchedulerMetricsSnapshot
 }
@@ -203,126 +191,16 @@ func (m *openAIAccountSchedulerMetrics) recordSwitch() {
 
 type openAIAccountRuntimeStats struct {
 	accounts     sync.Map
-	profiles     sync.Map
-	profileMu    sync.Mutex
 	accountCount atomic.Int64
-	profileCount atomic.Int64
 }
 
 type openAIAccountRuntimeStat struct {
-	errorRateEWMABits       atomic.Uint64
-	ttftEWMABits            atomic.Uint64
-	ttftSamples             atomic.Uint64
-	successTTFTEWMABits     atomic.Uint64
-	successTTFTSamples      atomic.Uint64
-	slowSuccessCount        atomic.Int64
-	slowSuccessPenaltyUntil atomic.Int64
-	recentFailureUntil      atomic.Int64
-}
-
-type OpenAIAccountScheduleProfile struct {
-	ModelFamily      string
-	InboundEndpoint  string
-	UpstreamEndpoint string
-}
-type openAIAccountScheduleProfileContextKey struct{}
-type openAIAccountRuntimeProfileKey struct {
-	AccountID        int64
-	ModelFamily      string
-	InboundEndpoint  string
-	UpstreamEndpoint string
+	errorRateEWMABits atomic.Uint64
+	ttftEWMABits      atomic.Uint64
 }
 
 func newOpenAIAccountRuntimeStats() *openAIAccountRuntimeStats {
 	return &openAIAccountRuntimeStats{}
-}
-
-func NewOpenAIAccountScheduleProfile(model, inboundEndpoint, upstreamEndpoint string) OpenAIAccountScheduleProfile {
-	return OpenAIAccountScheduleProfile{ModelFamily: normalizeOpenAIAccountScheduleModelFamily(model), InboundEndpoint: normalizeOpenAIAccountScheduleEndpoint(inboundEndpoint), UpstreamEndpoint: normalizeOpenAIAccountScheduleEndpoint(upstreamEndpoint)}
-}
-func WithOpenAIAccountScheduleProfile(ctx context.Context, profile OpenAIAccountScheduleProfile) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, openAIAccountScheduleProfileContextKey{}, profile)
-}
-func openAIAccountScheduleProfileFromContext(ctx context.Context, requestedModel string) OpenAIAccountScheduleProfile {
-	if ctx == nil {
-		return OpenAIAccountScheduleProfile{}
-	}
-	p, ok := ctx.Value(openAIAccountScheduleProfileContextKey{}).(OpenAIAccountScheduleProfile)
-	if !ok {
-		return OpenAIAccountScheduleProfile{}
-	}
-	if p.ModelFamily == "" {
-		p.ModelFamily = normalizeOpenAIAccountScheduleModelFamily(requestedModel)
-	}
-	p.InboundEndpoint = normalizeOpenAIAccountScheduleEndpoint(p.InboundEndpoint)
-	p.UpstreamEndpoint = normalizeOpenAIAccountScheduleEndpoint(p.UpstreamEndpoint)
-	return p
-}
-func normalizeOpenAIAccountScheduleEndpoint(endpoint string) string {
-	endpoint = strings.TrimRight(strings.TrimSpace(strings.ToLower(endpoint)), "/")
-	if endpoint == "" {
-		return ""
-	}
-	for _, p := range []string{"/v1/responses/compact", "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/images/generations", "/v1/images/edits", "/v1/videos", "/v1/embeddings"} {
-		if strings.Contains(endpoint, p) {
-			return p
-		}
-	}
-	if len(endpoint) > 96 {
-		return endpoint[:96]
-	}
-	return endpoint
-}
-func normalizeOpenAIAccountScheduleModelFamily(model string) string {
-	model = strings.TrimSpace(strings.ToLower(model))
-	if model == "" {
-		return ""
-	}
-	if normalized := normalizeKnownOpenAICodexModel(model); normalized != "" {
-		return normalized
-	}
-	model = strings.ToLower(strings.TrimSpace(NormalizeOpenAICompatRequestedModel(model)))
-	if segment := lastOpenAIModelSegment(model); segment != "" {
-		model = strings.ToLower(segment)
-	}
-	if len(model) > 128 {
-		return model[:128]
-	}
-	return model
-}
-func normalizeOpenAIAccountScheduleProfile(p OpenAIAccountScheduleProfile) OpenAIAccountScheduleProfile {
-	return NewOpenAIAccountScheduleProfile(p.ModelFamily, p.InboundEndpoint, p.UpstreamEndpoint)
-}
-func openAIAccountRuntimeProfileKeyFor(accountID int64, p OpenAIAccountScheduleProfile) (openAIAccountRuntimeProfileKey, bool) {
-	p = normalizeOpenAIAccountScheduleProfile(p)
-	if accountID <= 0 || (p.ModelFamily == "" && p.InboundEndpoint == "" && p.UpstreamEndpoint == "") {
-		return openAIAccountRuntimeProfileKey{}, false
-	}
-	return openAIAccountRuntimeProfileKey{accountID, p.ModelFamily, p.InboundEndpoint, p.UpstreamEndpoint}, true
-}
-func openAIAccountScheduleProfileForAccount(profile OpenAIAccountScheduleProfile, account *Account) OpenAIAccountScheduleProfile {
-	profile = normalizeOpenAIAccountScheduleProfile(profile)
-	if profile.UpstreamEndpoint != "" || account == nil {
-		return profile
-	}
-	switch profile.InboundEndpoint {
-	case "/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/responses/compact":
-		if account.Platform == PlatformGrok && profile.InboundEndpoint != "/v1/responses" && profile.InboundEndpoint != "/v1/responses/compact" {
-			profile.UpstreamEndpoint = "/v1/chat/completions"
-		} else if account.Type == AccountTypeAPIKey && !openai_compat.ShouldUseResponsesAPI(account.Extra) {
-			profile.UpstreamEndpoint = "/v1/chat/completions"
-		} else if profile.InboundEndpoint == "/v1/responses/compact" {
-			profile.UpstreamEndpoint = "/v1/responses/compact"
-		} else {
-			profile.UpstreamEndpoint = "/v1/responses"
-		}
-	default:
-		profile.UpstreamEndpoint = profile.InboundEndpoint
-	}
-	return profile
 }
 
 func (s *openAIAccountRuntimeStats) loadOrCreate(accountID int64) *openAIAccountRuntimeStat {
@@ -358,93 +236,42 @@ func updateEWMAAtomic(target *atomic.Uint64, sample float64, alpha float64) {
 	}
 }
 
-func updateOpenAITTFTEWMA(target *atomic.Uint64, samples *atomic.Uint64, ttft float64, alpha float64) {
-	for {
-		oldBits := target.Load()
-		oldValue := math.Float64frombits(oldBits)
-		if math.IsNaN(oldValue) {
-			if target.CompareAndSwap(oldBits, math.Float64bits(ttft)) {
-				break
-			}
-			continue
-		}
-		if target.CompareAndSwap(oldBits, math.Float64bits(alpha*ttft+(1-alpha)*oldValue)) {
-			break
-		}
-	}
-	samples.Add(1)
-}
-
-func reportOpenAIAccountRuntimeStat(stat *openAIAccountRuntimeStat, success bool, firstTokenMs *int, now time.Time) {
-	if stat == nil {
+func (s *openAIAccountRuntimeStats) report(accountID int64, success bool, firstTokenMs *int) {
+	if s == nil || accountID <= 0 {
 		return
 	}
 	const alpha = 0.2
+	stat := s.loadOrCreate(accountID)
+
 	errorSample := 1.0
 	if success {
-		errorSample = 0
+		errorSample = 0.0
 	}
 	updateEWMAAtomic(&stat.errorRateEWMABits, errorSample, alpha)
+
 	if firstTokenMs != nil && *firstTokenMs > 0 {
 		ttft := float64(*firstTokenMs)
-		updateOpenAITTFTEWMA(&stat.ttftEWMABits, &stat.ttftSamples, ttft, alpha)
-		if success {
-			updateOpenAITTFTEWMA(&stat.successTTFTEWMABits, &stat.successTTFTSamples, ttft, alpha)
-		}
-	}
-	if success && firstTokenMs != nil && *firstTokenMs > 0 {
-		if *firstTokenMs > openAIAccountSlowSuccessTTFTThresholdMs {
-			if stat.slowSuccessCount.Add(1) >= openAIAccountSlowSuccessConsecutiveThreshold {
-				stat.slowSuccessPenaltyUntil.Store(now.Add(openAIAccountSlowSuccessPenaltyDuration).UnixNano())
+		ttftBits := math.Float64bits(ttft)
+		for {
+			oldBits := stat.ttftEWMABits.Load()
+			oldValue := math.Float64frombits(oldBits)
+			if math.IsNaN(oldValue) {
+				if stat.ttftEWMABits.CompareAndSwap(oldBits, ttftBits) {
+					break
+				}
+				continue
 			}
-		} else {
-			stat.slowSuccessCount.Store(0)
-			stat.slowSuccessPenaltyUntil.Store(0)
-		}
-	}
-}
-
-func (s *openAIAccountRuntimeStats) report(accountID int64, success bool, firstTokenMs *int, profiles ...OpenAIAccountScheduleProfile) {
-	if s == nil || accountID <= 0 {
-		return
-	}
-	now := time.Now()
-	reportOpenAIAccountRuntimeStat(s.loadOrCreate(accountID), success, firstTokenMs, now)
-	if len(profiles) > 0 {
-		if key, ok := openAIAccountRuntimeProfileKeyFor(accountID, profiles[0]); ok {
-			s.profileMu.Lock()
-			var stat *openAIAccountRuntimeStat
-			if value, found := s.profiles.Load(key); found {
-				stat, _ = value.(*openAIAccountRuntimeStat)
+			newValue := alpha*ttft + (1-alpha)*oldValue
+			if stat.ttftEWMABits.CompareAndSwap(oldBits, math.Float64bits(newValue)) {
+				break
 			}
-			if stat == nil && s.profileCount.Load() < openAIAccountRuntimeProfileLimit {
-				stat = &openAIAccountRuntimeStat{}
-				stat.ttftEWMABits.Store(math.Float64bits(math.NaN()))
-				stat.successTTFTEWMABits.Store(math.Float64bits(math.NaN()))
-				s.profiles.Store(key, stat)
-				s.profileCount.Add(1)
-			}
-			s.profileMu.Unlock()
-			reportOpenAIAccountRuntimeStat(stat, success, firstTokenMs, now)
 		}
 	}
 }
 
-func (s *openAIAccountRuntimeStats) snapshot(accountID int64, profiles ...OpenAIAccountScheduleProfile) (errorRate float64, ttft float64, hasTTFT bool) {
+func (s *openAIAccountRuntimeStats) snapshot(accountID int64) (errorRate float64, ttft float64, hasTTFT bool) {
 	if s == nil || accountID <= 0 {
 		return 0, 0, false
-	}
-	if len(profiles) > 0 {
-		if key, ok := openAIAccountRuntimeProfileKeyFor(accountID, profiles[0]); ok {
-			if value, found := s.profiles.Load(key); found {
-				stat, _ := value.(*openAIAccountRuntimeStat)
-				if stat != nil {
-					errorRate = clamp01(math.Float64frombits(stat.errorRateEWMABits.Load()))
-					ttft = math.Float64frombits(stat.ttftEWMABits.Load())
-					return errorRate, ttft, !math.IsNaN(ttft)
-				}
-			}
-		}
 	}
 	value, ok := s.accounts.Load(accountID)
 	if !ok {
@@ -460,75 +287,6 @@ func (s *openAIAccountRuntimeStats) snapshot(accountID int64, profiles ...OpenAI
 		return errorRate, 0, false
 	}
 	return errorRate, ttftValue, true
-}
-
-func (s *openAIAccountRuntimeStats) snapshotForSchedule(accountID int64, profile OpenAIAccountScheduleProfile) (float64, float64, bool) {
-	if s == nil || accountID <= 0 {
-		return 0, 0, false
-	}
-	value, ok := s.accounts.Load(accountID)
-	if !ok {
-		return 0, 0, false
-	}
-	global, _ := value.(*openAIAccountRuntimeStat)
-	if global == nil {
-		return 0, 0, false
-	}
-	errRate := clamp01(math.Float64frombits(global.errorRateEWMABits.Load()))
-	if key, keyOK := openAIAccountRuntimeProfileKeyFor(accountID, profile); keyOK {
-		if pv, found := s.profiles.Load(key); found {
-			ps, _ := pv.(*openAIAccountRuntimeStat)
-			if ps != nil {
-				sample := ps.ttftSamples.Load()
-				ttft := math.Float64frombits(ps.ttftEWMABits.Load())
-				if sample >= openAIAccountProfileMinTTFTSamples && !math.IsNaN(ttft) {
-					return errRate, ttft, true
-				}
-			}
-		}
-		return errRate, 0, false
-	}
-	ttft := math.Float64frombits(global.ttftEWMABits.Load())
-	return errRate, ttft, !math.IsNaN(ttft) && global.ttftSamples.Load() > 0
-}
-
-func (s *openAIAccountRuntimeStats) markRecentFailure(accountID int64, now time.Time) {
-	if s == nil || accountID <= 0 {
-		return
-	}
-	stat := s.loadOrCreate(accountID)
-	penaltyUntil := now.Add(openAIAccountRecentFailurePenaltyDuration).UnixNano()
-	for {
-		current := stat.recentFailureUntil.Load()
-		if current >= penaltyUntil || stat.recentFailureUntil.CompareAndSwap(current, penaltyUntil) {
-			return
-		}
-	}
-}
-func (s *openAIAccountRuntimeStats) recentFailurePenaltyActive(accountID int64, now time.Time) bool {
-	if s == nil {
-		return false
-	}
-	value, ok := s.accounts.Load(accountID)
-	if !ok {
-		return false
-	}
-	stat, _ := value.(*openAIAccountRuntimeStat)
-	return stat != nil && stat.recentFailureUntil.Load() > now.UnixNano()
-}
-func (s *openAIAccountRuntimeStats) slowSuccessPenaltyActive(accountID int64, profile OpenAIAccountScheduleProfile, now time.Time) bool {
-	if s == nil || accountID <= 0 {
-		return false
-	}
-	var stat *openAIAccountRuntimeStat
-	if key, ok := openAIAccountRuntimeProfileKeyFor(accountID, profile); ok {
-		if value, found := s.profiles.Load(key); found {
-			stat, _ = value.(*openAIAccountRuntimeStat)
-		}
-	} else if value, found := s.accounts.Load(accountID); found {
-		stat, _ = value.(*openAIAccountRuntimeStat)
-	}
-	return stat != nil && stat.slowSuccessPenaltyUntil.Load() > now.UnixNano()
 }
 
 func (s *openAIAccountRuntimeStats) size() int {
@@ -704,13 +462,13 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		parentReq := req
 		parentReq.StickyAccountID = req.GuardianParentAccountID
 		parentReq.PreserveStickyBinding = true
-		selection, stickyHit, _, err := s.selectBySessionHash(ctx, parentReq)
+		selection, _, err := s.selectBySessionHash(ctx, parentReq)
 		if err != nil {
 			return nil, decision, err
 		}
 		if selection != nil && selection.Account != nil {
 			decision.Layer = openAIAccountScheduleLayerGuardianParent
-			decision.StickySessionHit = stickyHit
+			decision.StickySessionHit = true
 			decision.SelectedAccountID = selection.Account.ID
 			decision.SelectedAccountType = selection.Account.Type
 			return selection, decision, nil
@@ -718,13 +476,13 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	}
 
 	if !req.StickyWeighted {
-		selection, stickyHit, escapedSticky, err := s.selectBySessionHash(ctx, req)
+		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
 		if err != nil {
 			return nil, decision, err
 		}
 		if selection != nil && selection.Account != nil {
 			decision.Layer = openAIAccountScheduleLayerSessionSticky
-			decision.StickySessionHit = stickyHit
+			decision.StickySessionHit = true
 			decision.SelectedAccountID = selection.Account.ID
 			decision.SelectedAccountType = selection.Account.Type
 			return selection, decision, nil
@@ -760,11 +518,10 @@ func (s *defaultOpenAIAccountScheduler) Select(
 func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
-) (*AccountSelectionResult, bool, bool, error) {
-
+) (*AccountSelectionResult, bool, error) {
 	sessionHash := strings.TrimSpace(req.SessionHash)
 	if sessionHash == "" || s == nil || s.service == nil || s.service.cache == nil {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 
 	accountID := req.StickyAccountID
@@ -777,15 +534,15 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		var err error
 		accountID, err = s.service.getStickySessionAccountID(ctx, req.GroupID, sessionHash)
 		if err != nil || accountID <= 0 {
-			return nil, false, false, nil
+			return nil, false, nil
 		}
 	}
 	if accountID <= 0 {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	if req.ExcludedIDs != nil {
 		if _, excluded := req.ExcludedIDs[accountID]; excluded {
-			return nil, false, false, nil
+			return nil, false, nil
 		}
 	}
 	ctx = withOpenAIImageSizeStickyAccount(ctx, accountID)
@@ -793,60 +550,60 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	account, err := s.service.getSchedulableAccount(ctx, accountID)
 	if err != nil || account == nil {
 		clearBinding()
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	// composite pool denied 平台：sticky 账号只是暂时排除——必须在
 	// shouldClearStickySession / recheck 等会 clearBinding 的分支之前跳过，
 	// 保留绑定回落其它候选。
 	if compositePoolPlatformDenied(ctx, account.Platform) {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	if shouldClearStickySession(account, req.RequestedModel) || !openAISchedulingPlatformMatchesAccount(ctx, account, req.Platform) || !account.IsOpenAICompatible() || !account.IsSchedulable() {
 		clearBinding()
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	if !s.isAccountRequestCompatible(ctx, account, req) {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 		clearBinding()
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
 	if account == nil || !s.service.openAIAccountMatchesSchedulingGroup(account, req.GroupID) || !s.isAccountRequestCompatible(ctx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 		clearBinding()
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	// Free-tier soft gate: sticky session must not pin an over-quota free OAuth account.
 	// Admin QueryQuota / import probes do not use this path.
 	if account != nil && len(s.filterGrokFreeQuotaAccounts(ctx, []Account{*account})) == 0 {
 		clearBinding()
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	// Team+model cool: sticky must not pin a sibling under the same team 429 window.
 	now := time.Now()
 	upstreamModel := canonicalOpenAIAccountSchedulingModel(account, req.RequestedModel)
 	if account != nil && isGrokTeamModelRateLimited(account, upstreamModel, now) {
 		clearBinding()
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	if account != nil && isGrokModelQuotaBlocked(account.ID, upstreamModel, now) {
 		clearBinding()
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
-	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg, openAIAccountScheduleProfileForAccount(req.Profile, account)); shouldEscape && !req.DisableStickyEscape {
+	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape {
 		slog.Info("sticky_escape_triggered",
 			"account_id", accountID,
 			"reason", reason,
 			"error_rate", errorRate,
 			"ttft", ttft,
 		)
-		return nil, false, true, nil
+		return nil, true, nil
 	}
 	result, acquireErr := s.service.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 	if acquireErr != nil && req.DisableStickyEscape {
-		return nil, false, false, acquireErr
+		return nil, false, acquireErr
 	}
 	if acquireErr == nil && result != nil && result.Acquired {
 		if !req.PreserveStickyBinding {
@@ -856,21 +613,21 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 			Account:     account,
 			Acquired:    true,
 			ReleaseFunc: result.ReleaseFunc,
-		}), true, false, nil
+		}), false, nil
 	}
 
 	cfg := s.service.schedulingConfig()
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
 		if escapeCfg.enabled && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
-			errorRate, ttft, _ := s.stats.snapshotForSchedule(accountID, openAIAccountScheduleProfileForAccount(req.Profile, account))
+			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
 				"account_id", accountID,
 				"reason", "concurrency_full",
 				"error_rate", errorRate,
 				"ttft", ttft,
 			)
-			return nil, false, true, nil
+			return nil, true, nil
 		}
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 			Account: account,
@@ -880,9 +637,9 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 				Timeout:        cfg.StickySessionWaitTimeout,
 				MaxWaiting:     cfg.StickySessionMaxWaiting,
 			},
-		}), true, false, nil
+		}), false, nil
 	}
-	return nil, false, false, nil
+	return nil, false, nil
 }
 
 func openAIAccountSchedulingPriority(account *Account) int {
@@ -892,15 +649,11 @@ func openAIAccountSchedulingPriority(account *Account) int {
 	return account.Priority
 }
 
-func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int64, cfg openAIStickyEscapeConfig, profiles ...OpenAIAccountScheduleProfile) (reason string, errorRate float64, ttft float64, shouldEscape bool) {
+func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int64, cfg openAIStickyEscapeConfig) (reason string, errorRate float64, ttft float64, shouldEscape bool) {
 	if !cfg.enabled || s == nil || s.stats == nil || accountID <= 0 {
 		return "", 0, 0, false
 	}
-	profile := OpenAIAccountScheduleProfile{}
-	if len(profiles) > 0 {
-		profile = profiles[0]
-	}
-	errorRate, ttft, hasTTFT := s.stats.snapshotForSchedule(accountID, profile)
+	errorRate, ttft, hasTTFT := s.stats.snapshot(accountID)
 	if hasTTFT && ttft > cfg.ttftMs {
 		return "ttft", errorRate, ttft, true
 	}
@@ -912,7 +665,6 @@ func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int6
 
 type openAIAccountCandidateScore struct {
 	account   *Account
-	profile   OpenAIAccountScheduleProfile
 	loadInfo  *AccountLoadInfo
 	loadKnown bool
 	score     float64
@@ -1068,29 +820,28 @@ func buildOpenAIWeightedSelectionOrder(
 	}
 
 	pool := append([]openAIAccountCandidateScore(nil), candidates...)
-	sort.SliceStable(pool, func(i, j int) bool {
-		return isOpenAIAccountCandidateBetter(pool[i], pool[j])
-	})
+	weights := make([]float64, len(pool))
+	minScore := pool[0].score
+	for i := 1; i < len(pool); i++ {
+		if pool[i].score < minScore {
+			minScore = pool[i].score
+		}
+	}
+	for i := range pool {
+		// 将 top-K 分值平移到正区间，避免“单一最高分账号”长期垄断。
+		weight := (pool[i].score - minScore) + 1.0
+		if math.IsNaN(weight) || math.IsInf(weight, 0) || weight <= 0 {
+			weight = 1.0
+		}
+		weights[i] = weight
+	}
 
 	order := make([]openAIAccountCandidateScore, 0, len(pool))
 	rng := newOpenAISelectionRNG(deriveOpenAISelectionSeed(req))
 	for len(pool) > 0 {
-		// Keep materially better accounts ahead; only spread traffic within a
-		// near-equal score band to preserve the private TTFT behavior.
-		nearEqualEnd := 1
-		for nearEqualEnd < len(pool) && openAISelectionScoresNearEqual(pool[0].score, pool[nearEqualEnd].score) {
-			nearEqualEnd++
-		}
-		weights := make([]float64, nearEqualEnd)
-		minScore := pool[nearEqualEnd-1].score
 		total := 0.0
-		for i := 0; i < nearEqualEnd; i++ {
-			weight := (pool[i].score - minScore) + 1.0
-			if math.IsNaN(weight) || math.IsInf(weight, 0) || weight <= 0 {
-				weight = 1.0
-			}
-			weights[i] = weight
-			total += weight
+		for _, w := range weights {
+			total += w
 		}
 
 		selectedIdx := 0
@@ -1105,24 +856,14 @@ func buildOpenAIWeightedSelectionOrder(
 				}
 			}
 		} else {
-			selectedIdx = int(rng.nextUint64() % uint64(nearEqualEnd))
+			selectedIdx = int(rng.nextUint64() % uint64(len(pool)))
 		}
 
 		order = append(order, pool[selectedIdx])
 		pool = append(pool[:selectedIdx], pool[selectedIdx+1:]...)
+		weights = append(weights[:selectedIdx], weights[selectedIdx+1:]...)
 	}
 	return order
-}
-
-func openAISelectionScoresNearEqual(left, right float64) bool {
-	if math.IsNaN(left) || math.IsNaN(right) {
-		return false
-	}
-	if math.IsInf(left, 0) || math.IsInf(right, 0) {
-		return left == right
-	}
-	scale := math.Max(1, math.Max(math.Abs(left), math.Abs(right)))
-	return math.Abs(left-right) <= openAISelectionNearEqualScoreRatio*scale
 }
 
 func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
@@ -1138,14 +879,12 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 			loadInfo = &AccountLoadInfo{AccountID: account.ID}
 			loadKnown = false
 		}
-		profile := openAIAccountScheduleProfileForAccount(req.Profile, account)
 		errorRate, ttft, hasTTFT := 0.0, 0.0, false
 		if s.stats != nil {
-			errorRate, ttft, hasTTFT = s.stats.snapshotForSchedule(account.ID, profile)
+			errorRate, ttft, hasTTFT = s.stats.snapshot(account.ID)
 		}
 		allCandidates = append(allCandidates, openAIAccountCandidateScore{
 			account:   account,
-			profile:   profile,
 			loadInfo:  loadInfo,
 			loadKnown: loadKnown,
 			errorRate: errorRate,
@@ -1307,14 +1046,6 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 				item.score += weights.SessionSticky
 			}
 		}
-		if s.stats != nil {
-			if s.stats.slowSuccessPenaltyActive(item.account.ID, item.profile, now) {
-				item.score *= openAIAccountSlowSuccessScoreMultiplier
-			}
-			if s.stats.recentFailurePenaltyActive(item.account.ID, now) {
-				item.score *= openAIAccountRecentFailureScoreMultiplier
-			}
-		}
 	}
 	plan.candidates = candidates
 
@@ -1344,13 +1075,13 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 		}
 		ranked := selectTopKOpenAICandidates(pool, groupTopK)
 		var primary []openAIAccountCandidateScore
-		if req.StickyWeighted && len(ranked) > 0 {
+		if req.StickyWeighted {
 			for _, stickyID := range []int64{req.StickyPreviousAccountID, req.StickyAccountID} {
 				if stickyID <= 0 {
 					continue
 				}
 				for i, candidate := range ranked {
-					if candidate.account != nil && candidate.account.ID == stickyID && openAISelectionScoresNearEqual(candidate.score, ranked[0].score) {
+					if candidate.account != nil && candidate.account.ID == stickyID {
 						primary = append([]openAIAccountCandidateScore{candidate}, ranked[:i]...)
 						primary = append(primary, ranked[i+1:]...)
 						break
@@ -2157,14 +1888,11 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	return true, ""
 }
 
-func (s *defaultOpenAIAccountScheduler) ReportResult(accountID int64, success bool, firstTokenMs *int, profiles ...OpenAIAccountScheduleProfile) {
+func (s *defaultOpenAIAccountScheduler) ReportResult(accountID int64, success bool, firstTokenMs *int) {
 	if s == nil || s.stats == nil {
 		return
 	}
-	s.stats.report(accountID, success, firstTokenMs, profiles...)
-	if !success {
-		s.stats.markRecentFailure(accountID, time.Now())
-	}
+	s.stats.report(accountID, success, firstTokenMs)
 }
 
 func (s *defaultOpenAIAccountScheduler) ReportSwitch() {
@@ -2421,23 +2149,6 @@ func (s *OpenAIGatewayService) getOpenAIAccountScheduler(ctx context.Context) Op
 	return s.openaiScheduler
 }
 
-// ensureOpenAIAccountScheduler keeps runtime profile collection available even
-// when optional advanced scheduling weights are disabled.
-func (s *OpenAIGatewayService) ensureOpenAIAccountScheduler() OpenAIAccountScheduler {
-	if s == nil {
-		return nil
-	}
-	s.openaiSchedulerOnce.Do(func() {
-		if s.openaiAccountStats == nil {
-			s.openaiAccountStats = newOpenAIAccountRuntimeStats()
-		}
-		if s.openaiScheduler == nil {
-			s.openaiScheduler = newDefaultOpenAIAccountScheduler(s, s.openaiAccountStats)
-		}
-	})
-	return s.openaiScheduler
-}
-
 func resetOpenAIAdvancedSchedulerSettingCacheForTest() {
 	openAIAdvancedSchedulerSettingCache = atomic.Value{}
 	openAIAdvancedSchedulerSettingSF = singleflight.Group{}
@@ -2478,96 +2189,6 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 		platform = platformOverride[0]
 	}
 	return s.selectAccountWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
-}
-
-// HasOpenAIAlternativeAccountForCapability checks whether a request-compatible
-// account can replace the selected account without acquiring a concurrency slot.
-func (s *OpenAIGatewayService) HasOpenAIAlternativeAccountForCapability(
-	ctx context.Context,
-	groupID *int64,
-	requestedModel string,
-	selectedAccountID int64,
-	excludedIDs map[int64]struct{},
-	requiredTransport OpenAIUpstreamTransport,
-	requiredCapability OpenAIEndpointCapability,
-	requireCompact bool,
-	platform string,
-) (bool, error) {
-	if s == nil {
-		return false, ErrNoAvailableAccounts
-	}
-	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
-	platform = NormalizeOpenAICompatiblePlatform(platform)
-	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
-	if err != nil {
-		return false, err
-	}
-	if len(accounts) == 0 {
-		return false, nil
-	}
-
-	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
-	var schedGroup *Group
-	if groupID != nil && s.schedulerSnapshot != nil {
-		schedGroup, _ = s.schedulerSnapshot.GetGroupByID(ctx, *groupID)
-	}
-	parentCache := make(map[int64]*Account)
-	parentLookup := func(id int64) *Account {
-		if account, ok := parentCache[id]; ok {
-			return account
-		}
-		if s.accountRepo == nil {
-			return nil
-		}
-		account, _ := s.accountRepo.GetByID(ctx, id)
-		parentCache[id] = account
-		return account
-	}
-
-	for i := range accounts {
-		account := &accounts[i]
-		if account.ID == selectedAccountID {
-			continue
-		}
-		if _, excluded := excludedIDs[account.ID]; excluded {
-			continue
-		}
-		if !account.IsSchedulable() || account.Platform != platform || !account.IsOpenAICompatible() {
-			continue
-		}
-		if s.isOpenAIAccountRequestRuntimeBlocked(account, requestedModel) || s.isOpenAIProxyStreamQuarantined(ctx, account) {
-			continue
-		}
-		if schedGroup != nil && schedGroup.RequirePrivacySet && !account.IsPrivacySet() {
-			continue
-		}
-		if !isOpenAICompatibleAccountEligibleForRequest(ctx, account, platform, requestedModel, requireCompact, requiredCapability) {
-			continue
-		}
-		if !s.isOpenAIAccountTransportCompatible(account, requiredTransport) {
-			continue
-		}
-		if needsUpstreamCheck && groupID != nil && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, requestedModel, requireCompact) {
-			continue
-		}
-		if !parentHealthyForShadow(account, parentLookup) {
-			continue
-		}
-		fresh := s.resolveFreshSchedulableOpenAIAccount(ctx, account, platform, requestedModel, requireCompact, requiredCapability)
-		fresh = s.recheckSelectedOpenAIAccountFromDB(ctx, fresh, groupID, platform, requestedModel, requireCompact, requiredCapability)
-		if fresh == nil || !s.openAIAccountMatchesSchedulingGroup(fresh, groupID) ||
-			s.isOpenAIAccountRequestRuntimeBlocked(fresh, requestedModel) || s.isOpenAIProxyStreamQuarantined(ctx, fresh) {
-			continue
-		}
-		if !s.isOpenAIAccountTransportCompatible(fresh, requiredTransport) {
-			continue
-		}
-		if needsUpstreamCheck && groupID != nil && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
-			continue
-		}
-		return true, nil
-	}
-	return false, nil
 }
 
 func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
@@ -2824,7 +2445,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 				return nil, decision, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
 			}
 			fallbackScheduler := &defaultOpenAIAccountScheduler{service: s, stats: newOpenAIAccountRuntimeStats()}
-			selection, _, _, err := fallbackScheduler.selectBySessionHash(ctx, OpenAIAccountScheduleRequest{
+			selection, _, err := fallbackScheduler.selectBySessionHash(ctx, OpenAIAccountScheduleRequest{
 				GroupID:                 groupID,
 				Platform:                platform,
 				SessionHash:             sessionHash,
@@ -2947,7 +2568,6 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		RequiredImageCapability: requiredImageCapability,
 		RequireCompact:          requireCompact,
 		ExcludedIDs:             excludedIDs,
-		Profile:                 openAIAccountScheduleProfileFromContext(ctx, requestedModel),
 	})
 }
 
@@ -2999,16 +2619,9 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 	if account == nil {
 		return false
 	}
-	profile := NewOpenAIAccountScheduleProfile(model, "", "")
-	return s.reportOpenAIAccountScheduleResult(account.ID, account, model, success, firstTokenMs, profile, observedErr...)
-}
-
-func (s *OpenAIGatewayService) reportOpenAIAccountScheduleResult(accountID int64, account *Account, model string, success bool, firstTokenMs *int, profile OpenAIAccountScheduleProfile, observedErr ...error) bool {
-	if s == nil || accountID <= 0 {
-		return false
-	}
+	accountID := account.ID
 	healthTripped := false
-	if s.rateLimitService != nil && account != nil {
+	if s != nil && s.rateLimitService != nil {
 		if success {
 			s.rateLimitService.ObserveOpenAIAPIKeyHealthSuccess(context.Background(), account)
 		} else if len(observedErr) > 0 && observedErr[0] != nil {
@@ -3019,33 +2632,12 @@ func (s *OpenAIGatewayService) reportOpenAIAccountScheduleResult(accountID int64
 		s.openaiOAuth429RetryStartedAt.Delete(accountID)
 		s.clearOpenAIAccountModelTransientState(accountID, normalizeOpenAIAccountModelTransientModel(model))
 	}
-	scheduler := s.ensureOpenAIAccountScheduler()
+	scheduler := s.getOpenAIAccountScheduler(context.Background())
 	if scheduler == nil {
 		return healthTripped
 	}
-	scheduler.ReportResult(accountID, success, firstTokenMs, profile)
+	scheduler.ReportResult(accountID, success, firstTokenMs)
 	return healthTripped
-}
-
-func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResultWithProfile(accountID int64, success bool, firstTokenMs *int, profile OpenAIAccountScheduleProfile) {
-	s.reportOpenAIAccountScheduleResult(accountID, nil, profile.ModelFamily, success, firstTokenMs, profile)
-}
-
-func (s *OpenAIGatewayService) ReportOpenAIAccountRecentFailure(accountID int64) {
-	if s == nil || accountID <= 0 {
-		return
-	}
-	if s.ensureOpenAIAccountScheduler() == nil || s.openaiAccountStats == nil {
-		return
-	}
-	s.openaiAccountStats.markRecentFailure(accountID, time.Now())
-}
-
-func (s *OpenAIGatewayService) ReportOpenAIAccountFirstResponseTimeout(accountID int64, countAsError bool, profile OpenAIAccountScheduleProfile) {
-	if !countAsError {
-		return
-	}
-	s.ReportOpenAIAccountScheduleResultWithProfile(accountID, false, nil, profile)
 }
 
 // ObserveOpenAIAccountHealthFailure records failures that cannot reach the

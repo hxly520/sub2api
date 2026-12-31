@@ -1662,43 +1662,6 @@ func (a *Account) IsOpenAIApiKey() bool {
 	return a.IsOpenAI() && a.Type == AccountTypeAPIKey
 }
 
-func (a *Account) GetOpenAIChatCompletionsURL() string {
-	if a == nil || a.Credentials == nil || !a.IsOpenAIApiKey() {
-		return ""
-	}
-	return strings.TrimSpace(a.GetCredential("chat_completions_url"))
-}
-
-const (
-	OpenAICompatibleAuthHeaderAuthorization = "Authorization"
-	OpenAICompatibleAuthHeaderAPIKey        = "api-key"
-	OpenAICompatibleAuthHeaderXAPIKey       = "x-api-key"
-)
-
-func NormalizeOpenAICompatibleAuthHeader(value string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", strings.ToLower(OpenAICompatibleAuthHeaderAuthorization):
-		return OpenAICompatibleAuthHeaderAuthorization, true
-	case OpenAICompatibleAuthHeaderAPIKey:
-		return OpenAICompatibleAuthHeaderAPIKey, true
-	case OpenAICompatibleAuthHeaderXAPIKey:
-		return OpenAICompatibleAuthHeaderXAPIKey, true
-	default:
-		return "", false
-	}
-}
-
-func (a *Account) OpenAICompatibleAuthHeader() string {
-	if a == nil || a.Credentials == nil || !a.IsOpenAIApiKey() {
-		return OpenAICompatibleAuthHeaderAuthorization
-	}
-	header, valid := NormalizeOpenAICompatibleAuthHeader(a.GetCredential("auth_header"))
-	if !valid {
-		return OpenAICompatibleAuthHeaderAuthorization
-	}
-	return header
-}
-
 // GetOpenAIBaseURL 解析 OpenAI 协议族账号的上游 base_url。
 // 适用 openai、国产 OpenAI 兼容供应商（kimi/zhipu/deepseek）、OpenCode Go 与
 // Ollama Cloud；grok 走 GetGrokBaseURL，此处对 grok 返回 "" 以保持原有行为。
@@ -2444,16 +2407,6 @@ func (a *Account) IsOpenAIPassthroughEnabled() bool {
 		return enabled
 	}
 	return false
-}
-
-// IsOpenAIUpstreamRelay reports whether an OpenAI API-key account points to
-// another compatible relay that already owns its default prompt policy.
-func (a *Account) IsOpenAIUpstreamRelay() bool {
-	if a == nil || a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.Extra == nil {
-		return false
-	}
-	enabled, ok := a.Extra["openai_upstream_relay"].(bool)
-	return ok && enabled
 }
 
 // IsOpenAIPassthroughModelFilterEnabled reports the explicit opt-in to model

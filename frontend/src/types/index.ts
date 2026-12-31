@@ -84,9 +84,6 @@ export interface User {
   linuxdo_bound?: boolean
   oidc_bound?: boolean
   wechat_bound?: boolean
-  // Server-side points policy decision; absence indicates a legacy session
-  // that must be refreshed before exposing the points entry.
-  points_system_access?: boolean
   role: 'admin' | 'user' // User role for authorization
   balance: number // User balance for API usage
   frozen_balance?: number // Balance currently held by async batch jobs
@@ -241,7 +238,6 @@ export interface PublicSettings {
   api_base_url: string
   contact_info: string
   doc_url: string
-  qq_group_url: string
   home_content: string
   compact_home_enabled: boolean
   hide_ccs_import_button: boolean
@@ -263,8 +259,6 @@ export interface PublicSettings {
   google_oauth_enabled: boolean
   backend_mode_enabled: boolean
   version: string
-  points_system_enabled?: boolean
-  points_system_menu_label?: string
   // 服务器全局时区（IANA 名称与当前 UTC 偏移），高峰时段等服务端本地时间窗口的展示标注用；
   // 可选：注入的 __APP_CONFIG__ 旧缓存可能缺失
   server_timezone?: string

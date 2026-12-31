@@ -214,10 +214,6 @@ func TestGetRequestTierPrice_NilPerRequestPrice(t *testing.T) {
 // helper: creates a resolver wired to a ChannelService that returns the given
 // channel (active, groupID=100, platform=anthropic) with the specified pricing.
 func newResolverWithChannel(t *testing.T, pricing []ChannelModelPricing) *ModelPricingResolver {
-	return newResolverWithChannelPlatform(t, "anthropic", pricing)
-}
-
-func newResolverWithChannelPlatform(t *testing.T, platform string, pricing []ChannelModelPricing) *ModelPricingResolver {
 	t.Helper()
 	const groupID = 100
 	repo := &mockChannelRepository{
@@ -231,7 +227,7 @@ func newResolverWithChannelPlatform(t *testing.T, platform string, pricing []Cha
 			}}, nil
 		},
 		getGroupPlatformsFn: func(_ context.Context, _ []int64) (map[int64]string, error) {
-			return map[int64]string{groupID: platform}, nil
+			return map[int64]string{groupID: "anthropic"}, nil
 		},
 	}
 	cs := NewChannelService(repo, nil, nil, nil, nil)
@@ -456,30 +452,6 @@ func TestResolve_WithChannelOverride_ImageTierLabels(t *testing.T) {
 	require.InDelta(t, 0.08, r.GetRequestTierPrice(resolved, "2K"), 1e-12)
 	require.InDelta(t, 0.16, r.GetRequestTierPrice(resolved, "4K"), 1e-12)
 	require.InDelta(t, 0.0, r.GetRequestTierPrice(resolved, "8K"), 1e-12) // not found
-}
-
-func TestResolve_WithChannelOverride_VideoTierLabels(t *testing.T) {
-	r := newResolverWithChannelPlatform(t, PlatformOpenAI, []ChannelModelPricing{{
-		Platform:    PlatformOpenAI,
-		Models:      []string{"seedance-2.0-fast-720p"},
-		BillingMode: BillingModeVideo,
-		Intervals: []PricingInterval{
-			{TierLabel: VideoBillingResolution480P, PerRequestPrice: testPtrFloat64(0.02)},
-			{TierLabel: VideoBillingResolution720P, PerRequestPrice: testPtrFloat64(0.04)},
-		},
-	}})
-
-	resolved := r.Resolve(context.Background(), PricingInput{
-		Model:   "seedance-2.0-fast-720p",
-		GroupID: groupIDPtr(),
-	})
-
-	require.NotNil(t, resolved)
-	require.Equal(t, BillingModeVideo, resolved.Mode)
-	require.Equal(t, "channel", resolved.Source)
-	require.Len(t, resolved.RequestTiers, 2)
-	require.InDelta(t, 0.02, r.GetRequestTierPrice(resolved, VideoBillingResolution480P), 1e-12)
-	require.InDelta(t, 0.04, r.GetRequestTierPrice(resolved, VideoBillingResolution720P), 1e-12)
 }
 
 // ---------------------------------------------------------------------------

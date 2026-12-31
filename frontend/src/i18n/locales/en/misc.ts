@@ -306,8 +306,8 @@ export default {
     actualPay: 'Actual Payment',
     createOrder: 'Confirm Payment',
     methods: {
-    easypay: 'EasyPay',
-    keyingpay: 'KeyingPay',
+      easypay: 'EasyPay',
+      keyingpay: 'KeyingPay',
       alipay: 'Alipay',
       wxpay: 'WeChat Pay',
       stripe: 'Stripe',

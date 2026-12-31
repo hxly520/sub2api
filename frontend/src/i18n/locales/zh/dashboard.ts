@@ -628,9 +628,6 @@ export default {
     empty: '暂无可用渠道',
     noModels: '未配置模型',
     noPricing: '未配置定价',
-    modelCount: '共 {count} 个模型',
-    showAllModels: '显示全部 {count} 个模型',
-    collapseModels: '收起模型',
     exclusive: '专属',
     public: '公开',
     exclusiveTooltip: '管理员授权给你的专属分组',
@@ -662,7 +659,7 @@ export default {
       perRequestPrice: '每次请求',
       intervals: '阶梯定价',
       unitPerMillion: '/ 1M token',
-      unitPerRequest: '/ 次',
+      unitPerRequest: '/ 次'
     }
   },
 

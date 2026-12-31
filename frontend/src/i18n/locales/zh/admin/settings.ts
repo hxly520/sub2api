@@ -12,7 +12,6 @@ export default {
         email: '邮件设置',
         backup: '数据备份',
         payment: '支付设置',
-        points: '积分系统',
       },
       features: {
         channelMonitor: {
@@ -673,7 +672,7 @@ export default {
         siteNamePlaceholder: 'Sub2API',
         siteSubtitle: '站点副标题',
         siteSubtitleHint: '显示在登录和注册页面',
-        siteSubtitlePlaceholder: 'API 服务管理控制台',
+        siteSubtitlePlaceholder: '订阅转 API 转换平台',
         apiBaseUrl: 'API 端点地址',
         apiBaseUrlHint: '用于"使用密钥"、"导入到 CC Switch"和回调地址建议，留空则使用当前站点地址',
         apiBaseUrlPlaceholder: 'https://api.example.com',
@@ -704,22 +703,18 @@ export default {
         docUrl: '文档链接',
         docUrlHint: '文档网站的链接。留空则隐藏文档链接。',
         docUrlPlaceholder: 'https://docs.example.com',
-        qqGroupUrl: '加入 Q 群链接',
-        qqGroupUrlHint: '显示在右上角“文档”左侧。留空则隐藏入口，仅支持 http:// 或 https:// 链接。',
-        qqGroupUrlPlaceholder: 'https://qm.qq.com/...',
-        qqGroupUrlInvalid: '加入 Q 群链接必须是有效的 http:// 或 https:// 地址。',
         siteLogo: '站点Logo',
         uploadImage: '上传图片',
         remove: '移除',
-        logoHint: 'PNG、JPG、WebP 或 GIF 格式，最大 300KB。建议：80x80px 正方形图片。',
+        logoHint: 'PNG、JPG 或 SVG 格式，最大 300KB。建议：80x80px 正方形图片。',
         logoSizeError: '图片大小超过 300KB 限制（{size}KB）',
         logoTypeError: '请选择图片文件',
         logoReadError: '读取图片文件失败',
         homeContent: '首页内容',
         homeContentPlaceholder:
-          '输入纯文字或受限 HTML；也可输入 HTTPS 链接以使用受限 iframe 模式。',
+          '在此输入首页内容，支持 Markdown & HTML 代码。如果输入的是一个链接，则会使用该链接作为 iframe 的 src 属性。',
         homeContentHint:
-          '仅保留标题、段落、列表、引用、代码和链接等静态标签。脚本、表单、输入框、图片、内联样式和事件属性会被移除。',
+          '自定义首页内容，支持 Markdown/HTML。如果输入的是链接（以 http:// 或 https:// 开头），则会使用该链接作为 iframe 的 src 属性，这允许你设置任意网页作为首页。设置后首页的状态信息将不再显示。',
         homeContentIframeWarning:
           '⚠️ iframe 模式提示：部分网站设置了 X-Frame-Options 或 CSP 安全策略，禁止被嵌入到 iframe 中。如果页面显示空白或报错，请确认目标网站允许被嵌入，或考虑使用 HTML 模式自行构建页面内容。',
         compactHome: '简洁首页',
@@ -871,8 +866,6 @@ export default {
         callbackBaseUrl: '回调基础地址',
         field_privateKey: '私钥',
         field_publicKey: '公钥',
-        field_merchantPrivateKey: '商户私钥',
-        field_platformPublicKey: '平台公钥',
         field_mpAppId: '公众号 App ID',
         field_mchId: '商户号',
         field_apiV3Key: 'API v3 密钥',
@@ -970,6 +963,7 @@ export default {
         supportedTypesHint: '逗号分隔，如 alipay,wxpay',
         refundEnabled: '允许退款',
         allowUserRefund: '允许用户退款',
+        enableConflict: '{method} 已有启用中的服务商实例：{provider}。请先停用现有实例后再启用或切换。',
       },
       balanceNotify: {
         title: '余额不足提醒',
@@ -1330,12 +1324,6 @@ export default {
         upstreamCostWeight: '计费倍率',
         previousResponseWeight: 'previous_response 粘性',
         sessionStickyWeight: 'session_hash 粘性'
-      },
-      openaiFirstResponse: {
-        title: 'OpenAI 首字 Token 优化',
-        description: '全局生效。开启后，流式请求按最终成功账号收到上游 2xx 响应头的时间记录首字，不计调度排队、失败切号和失败请求；关闭后按首个真实语义输出记录。不会伪造 Token、重发请求或改变计费与总耗时。',
-        timeout: '兼容配置（毫秒）',
-        timeoutHint: '安全模式不再使用该值取消上游请求。'
       },
       usageRecords: {
         title: '使用记录',

@@ -5,19 +5,12 @@ Sub2API is an AI API Gateway Platform for distributing and managing AI product s
 ## Quick Start
 
 ```bash
-# Replace VERSION_TAG with the approved private release (for example
-# 0.2.5-52t.1 after its GitHub Actions checks complete). Never use `latest`
-# as a production rollback point.
-export SUB2API_IMAGE=ghcr.io/hxly520/sub2api:VERSION_TAG
-# Authenticate once with a read:packages PAT when the GHCR package is private.
-echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-
 docker run -d \
   --name sub2api \
   -p 8080:8080 \
   -e DATABASE_URL="postgres://user:pass@host:5432/sub2api" \
   -e REDIS_URL="redis://host:6379" \
-  "$SUB2API_IMAGE"
+  weishaw/sub2api:latest
 ```
 
 ## Docker Compose
@@ -27,7 +20,7 @@ version: '3.8'
 
 services:
   sub2api:
-    image: ${SUB2API_IMAGE:?pin a private release tag or digest}
+    image: weishaw/sub2api:latest
     ports:
       - "8080:8080"
     environment:
@@ -86,11 +79,12 @@ Docker restores existing containers after a host restart.
 
 ## Tags
 
-- `x.y.z-52t.n` - Approved private release
-- `sha-<commit>` or `x.y.z-<commit>` - Immutable compatibility-build candidate
-- Production deployments must pin an approved tag or digest; do not rely on `latest`.
+- `latest` - Latest stable release
+- `x.y.z` - Specific version
+- `x.y` - Latest patch of minor version
+- `x` - Latest minor of major version
 
 ## Links
 
-- [Private GitHub Repository](https://github.com/hxly520/sub2api)
-- [Deployment Documentation](https://github.com/hxly520/sub2api/tree/main/deploy)
+- [GitHub Repository](https://github.com/weishaw/sub2api)
+- [Documentation](https://github.com/weishaw/sub2api#readme)

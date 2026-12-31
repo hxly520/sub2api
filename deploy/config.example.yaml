@@ -4,7 +4,7 @@
 # Copy this file to /etc/sub2api/config.yaml and modify as needed
 # 复制此文件到 /etc/sub2api/config.yaml 并根据需要修改
 #
-# Private repository / 私有仓库: https://github.com/hxly520/sub2api
+# Documentation / 文档: https://github.com/Wei-Shaw/sub2api
 
 # =============================================================================
 # Server Configuration
@@ -497,36 +497,12 @@ gateway:
       upstream_cost: 0.0
   # OpenAI 高级调度器补充配置
   openai_scheduler:
-    # 默认启用缓存优先的软逃逸；关闭可恢复为硬粘性。
-    # 只读取同模型、同入站/上游端点的成功画像，不发送探测请求。
+    # 是否允许 session_hash sticky 在账号健康度恶化时临时逃逸；false 可一键回退旧行为
     sticky_escape_enabled: true
-    # 严重慢速兜底阈值；仍要求存在至少快 1 秒的健康兼容账号。
+    # TTFT EWMA 超过该阈值（毫秒）时跳过 sticky，默认 15s，避免轻微抖动就逃逸
     sticky_escape_ttft_ms: 15000
-    # 常规性能迁移必须同时满足：至少快 1 秒，且当前 TTFT 至少为候选的 1.75 倍。
-    sticky_escape_min_ttft_delta_ms: 1000
-    sticky_escape_min_ttft_ratio: 1.75
     # 错误率 EWMA 超过该阈值时跳过 sticky，默认 0.5，仅在明显降级时触发
     sticky_escape_error_rate: 0.5
-  # 流式文本请求首事件即时刷新。只优化下游首响应，不取消或重放上游请求。
-  openai_first_response:
-    # 默认关闭；可在后台系统设置动态开启。
-    enabled: false
-    # 兼容旧配置保留，当前安全模式不再按该时限取消上游请求。
-    timeout_ms: 5000
-    # 兼容旧配置保留，当前安全模式不会因首响应等待自动增加尝试。
-    max_attempts: 2
-    # 兼容旧配置保留；慢首响应不计错，也不摘除账号。
-    count_as_error: false
-  # 图片/视频媒体交付。origin 兼容旧视频源站代理；edge 返回自有边缘域名的加密短期 URL。
-  video_proxy:
-    # 部署并验证 deploy/video-edge-worker 的图片/视频路由后再切换为 edge。
-    mode: "origin"
-    # edge 模式必须为自有 HTTPS Worker/CDN 地址，不带 query 或 fragment。
-    edge_base_url: ""
-    # edge 模式必填：与 Worker VIDEO_PROXY_KEY_HEX 相同的 32-byte 十六进制密钥。
-    encryption_key: ""
-    # 不透明媒体 URL 有效期，允许 60-86400 秒；重新查询任务会签发新 URL。
-    token_ttl_seconds: 3600
   # OpenAI HTTP upstream protocol strategy.
   # OpenAI HTTP 上游协议策略（默认 HTTP/2；代理明确不兼容时可临时回退 HTTP/1.1）。
   openai_http2:
@@ -842,6 +818,19 @@ api_key_auth_cache:
     # Maximum tracked client identities per process; memory remains bounded.
     # 每进程最多跟踪的客户端身份数量，确保内存有界。
     capacity: 16384
+
+# =============================================================================
+# API Key Creation Limits
+# 用户创建 API Key 的防滥用限制（0 表示不限制）
+# =============================================================================
+api_key_create:
+  # Maximum non-deleted API keys per user
+  # 单个用户同时存在（未删除）的 API Key 上限
+  max_active_per_user: 200
+  # Maximum API key creations per user per hour (custom and generated keys).
+  # Deleting a key does not refund the count, which blocks delete/recreate loops.
+  # 单个用户每小时可创建的 API Key 次数（自定义与自动生成均计入）；删除 Key 不返还次数，阻断删建循环
+  max_per_user_per_hour: 60
 
 # =============================================================================
 # Dashboard Cache Configuration
@@ -1265,6 +1254,35 @@ billing:
   # Cache TTL (seconds) for per-user × per-platform quota records
   # 用户 × 平台 quota 缓存 TTL（秒），默认 86400=1天，覆盖典型 daily 窗口
   user_platform_quota_cache_ttl_seconds: 86400
+  # In-flight balance reservation (Redis): at admission, estimate per-request cost
+  # (input estimate + output price x max_tokens) and atomically require
+  # cached_balance - in-flight reservations >= estimate. Released when the request ends.
+  # The first in-flight request of a user is always admitted (same as before).
+  # Fails open when the estimate cannot be computed or Redis is unavailable.
+  # 余额模式在途预留：准入时估算单请求费用，要求 缓存余额 - 在途预留合计 >= 估算；
+  # 用户无在途请求时始终放行（与旧行为一致）；估算失败/Redis 不可用时 fail-open。
+  inflight_reservation:
+    enabled: true
+    # Reservation TTL. Renewed every ttl/3 while the request is running; after the
+    # handler returns it is held (not renewed) until the async billing task has
+    # deducted the cached balance, so a stuck billing task frees it after at most one TTL.
+    # 预留 TTL（秒）。请求进行中每 ttl/3 续期；请求结束后不再续期，保持到异步计费
+    # 扣减余额缓存后释放，计费任务卡死时最多一个 TTL 后自动失效
+    ttl_seconds: 900
+    # Output tokens assumed when the request has no max_tokens
+    # 请求未携带 max_tokens 时假定的输出 token 数
+    default_max_tokens: 8192
+    # Cap for estimated output / input tokens
+    # 估算输出 / 输入 token 上限
+    max_output_tokens: 128000
+    max_input_tokens: 200000
+    # Cap for a single reservation in USD (0 = no cap)
+    # 单请求预留金额上限（USD，0 为不设上限）
+    max_reservation_usd: 0
+    # When a request cannot be priced (no base / group / channel pricing for the
+    # billing model), reject it instead of admitting it without reservation.
+    # 无法为请求定价（计费模型无基础/分组/渠道定价）时拒绝请求；默认 false 为放行不预留（节流告警日志）
+    fail_closed_on_unpriced: false
 
 # =============================================================================
 # Turnstile Configuration
@@ -1358,26 +1376,6 @@ update:
   # Leave empty for direct connection (recommended for overseas servers)
   # 留空表示直连（适用于海外服务器）
   proxy_url: ""
-
-# =============================================================================
-# Independent Points System (独立积分与签到系统)
-# =============================================================================
-# 业务比例、签到门槛、奖励阶梯和金额安全上限在积分服务的版本化策略中配置。
-# 此处只定义 Sub2API 与积分服务之间的入口和信任边界。
-points_system:
-  enabled: false
-  public_url: "https://points.example.com"
-  menu_label: "积分中心"
-  # Preview-only user IDs while enabled=false. Keep empty for no preview users.
-  preview_user_ids: []
-  launch_key_id: "launch-v1"
-  # Base64/base64url of at least 32 random bytes; never commit a real value.
-  launch_secret: "BASE64URL_32_BYTE_SECRET"
-  credit_key_id: "credit-v1"
-  # Base64/base64url of at least 32 random bytes; use a different key.
-  credit_secret: "BASE64URL_DIFFERENT_32_BYTE_SECRET"
-  launch_ttl_seconds: 60
-  clock_skew_seconds: 60
 
 # =============================================================================
 # Image Storage (异步图片任务结果对象存储)

@@ -8,7 +8,6 @@ type NavigationGuard = (
 
 const routerHarness = vi.hoisted(() => ({
   guard: null as NavigationGuard | null,
-  routes: [] as Array<Record<string, any>>,
 }))
 
 const authStore = vi.hoisted(() => ({
@@ -17,8 +16,6 @@ const authStore = vi.hoisted(() => ({
   isAdmin: false,
   isSimpleMode: false,
   hasPendingAuthSession: false,
-  user: null as null | { id: number; points_system_access?: boolean },
-  refreshUser: vi.fn(),
 }))
 
 const appStore = vi.hoisted(() => ({
@@ -28,7 +25,6 @@ const appStore = vi.hoisted(() => ({
   cachedPublicSettings: null as null | {
     payment_enabled?: boolean
     risk_control_enabled?: boolean
-    points_system_enabled?: boolean
     subscription_enabled?: boolean
     custom_menu_items?: []
   },
@@ -37,16 +33,13 @@ const appStore = vi.hoisted(() => ({
 
 vi.mock('vue-router', () => ({
   createWebHistory: vi.fn(() => ({})),
-  createRouter: vi.fn((options: { routes: Array<Record<string, any>> }) => {
-    routerHarness.routes = options.routes
-    return {
-      beforeEach: vi.fn((guard: NavigationGuard) => {
-        routerHarness.guard = guard
-      }),
-      afterEach: vi.fn(),
-      onError: vi.fn(),
-    }
-  }),
+  createRouter: vi.fn(() => ({
+    beforeEach: vi.fn((guard: NavigationGuard) => {
+      routerHarness.guard = guard
+    }),
+    afterEach: vi.fn(),
+    onError: vi.fn(),
+  })),
 }))
 
 vi.mock('@/stores/auth', () => ({
@@ -122,8 +115,6 @@ describe('feature route guard', () => {
     authStore.isAuthenticated = true
     authStore.isAdmin = false
     authStore.isSimpleMode = false
-    authStore.user = null
-    authStore.refreshUser.mockReset()
     appStore.publicSettingsLoaded = false
     appStore.cachedPublicSettings = null
     appStore.fetchPublicSettings.mockReset()
@@ -152,7 +143,6 @@ describe('feature route guard', () => {
   it.each([
     ['payment', { requiresPayment: true }, '/purchase'],
     ['risk control', { requiresRiskControl: true }, '/admin/risk-control'],
-    ['points system', { requiresPointsSystem: true }, '/points'],
     ['subscription', { requiresSubscription: true }, '/subscriptions'],
   ])('does not treat a failed %s settings load as explicitly disabled', async (_name, meta, path) => {
     authStore.isAdmin = meta.requiresRiskControl === true
@@ -163,11 +153,7 @@ describe('feature route guard', () => {
 
     expect(appStore.publicSettingsLoaded).toBe(false)
     expect(next).toHaveBeenCalledOnce()
-    if (meta.requiresPointsSystem) {
-      expect(next).toHaveBeenCalledWith('/dashboard')
-    } else {
-      expect(next).toHaveBeenCalledWith()
-    }
+    expect(next).toHaveBeenCalledWith()
   })
 
   it.each([
@@ -177,12 +163,6 @@ describe('feature route guard', () => {
       { requiresRiskControl: true },
       { risk_control_enabled: false },
       '/admin/settings',
-    ],
-    [
-      'points system',
-      { requiresPointsSystem: true },
-      { points_system_enabled: false },
-      '/dashboard',
     ],
     ['subscription', { requiresSubscription: true }, { subscription_enabled: false }, '/dashboard'],
   ])('redirects when loaded settings explicitly disable %s', async (_name, meta, settings, target) => {
@@ -196,102 +176,6 @@ describe('feature route guard', () => {
     expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
     expect(next).toHaveBeenCalledOnce()
     expect(next).toHaveBeenCalledWith(target)
-  })
-
-  it('allows the admin points settings route while the user feature is disabled', async () => {
-    const route = routerHarness.routes.find((item) => item.path === '/admin/settings/points')
-    expect(route?.meta).toMatchObject({ requiresAuth: true, requiresAdmin: true })
-    expect(route?.meta?.requiresPointsSystem).toBeUndefined()
-
-    authStore.isAdmin = true
-    appStore.cachedPublicSettings = { points_system_enabled: false }
-    appStore.publicSettingsLoaded = true
-
-    const { navigation, next } = runGuard(route?.meta ?? {}, route?.path ?? '/admin/settings/points')
-    await navigation
-
-    expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
-    expect(next).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith()
-  })
-
-  it('allows a user with preview access to open points while globally disabled', async () => {
-    authStore.user = { id: 1, points_system_access: true }
-    appStore.cachedPublicSettings = { points_system_enabled: false }
-    appStore.publicSettingsLoaded = true
-
-    const { navigation, next } = runGuard({ requiresPointsSystem: true }, '/points')
-    await navigation
-
-    expect(next).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith()
-  })
-
-  it('refreshes a legacy session before deciding preview access', async () => {
-    authStore.user = { id: 1 }
-    authStore.refreshUser.mockImplementation(async () => {
-      authStore.user = { id: 1, points_system_access: true }
-      return authStore.user
-    })
-    appStore.cachedPublicSettings = { points_system_enabled: false }
-    appStore.publicSettingsLoaded = true
-
-    const { navigation, next } = runGuard({ requiresPointsSystem: true }, '/points')
-    await navigation
-
-    expect(authStore.refreshUser).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith()
-  })
-
-  it('does not infer points preview access from user ID alone', async () => {
-    authStore.user = { id: 1, points_system_access: false }
-    appStore.cachedPublicSettings = { points_system_enabled: false }
-    appStore.publicSettingsLoaded = true
-
-    const { navigation, next } = runGuard({ requiresPointsSystem: true }, '/points')
-    await navigation
-
-    expect(next).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith('/dashboard')
-  })
-
-  it('honors an explicit per-user denial when public settings fail to load', async () => {
-    authStore.user = { id: 2, points_system_access: false }
-    appStore.fetchPublicSettings.mockResolvedValue(null)
-
-    const { navigation, next } = runGuard({ requiresPointsSystem: true }, '/points')
-    await navigation
-
-    expect(appStore.publicSettingsLoaded).toBe(false)
-    expect(next).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith('/dashboard')
-  })
-
-  it('lets an explicit per-user denial override a stale global enabled value', async () => {
-    authStore.user = { id: 2, points_system_access: false }
-    appStore.cachedPublicSettings = { points_system_enabled: true }
-    appStore.publicSettingsLoaded = true
-
-    const { navigation, next } = runGuard({ requiresPointsSystem: true }, '/points')
-    await navigation
-
-    expect(next).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith('/dashboard')
-  })
-
-  it('rechecks a stale allow decision before every points navigation', async () => {
-    authStore.user = { id: 2, points_system_access: true }
-    authStore.refreshUser.mockImplementation(async () => {
-      authStore.user = { id: 2, points_system_access: false }
-      return authStore.user
-    })
-
-    const { navigation, next } = runGuard({ requiresPointsSystem: true }, '/points')
-    await navigation
-
-    expect(authStore.refreshUser).toHaveBeenCalledOnce()
-    expect(next).toHaveBeenCalledWith('/dashboard')
   })
 })
 

@@ -68,7 +68,7 @@
  * `makeSidebarFlag(flag)` returns a `() => boolean | undefined` compatible with
  * `AppSidebar.NavItem.featureFlag`, where `false` hides the menu entry.
  */
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import type { PublicSettings } from '@/types'
 import { DEFAULT_INTERVAL_SECONDS } from '@/constants/channelMonitor'
 
@@ -133,11 +133,6 @@ export const FeatureFlags = {
     key: 'affiliate_enabled',
     mode: 'opt-in',
     label: 'Affiliate',
-  }),
-  pointsSystem: defineFlag({
-    key: 'points_system_enabled',
-    mode: 'opt-in',
-    label: 'Points System',
   }),
   // Read-only: enabled by the deployment's MCP_PUBLIC_URL, not an admin toggle.
   mcp: defineFlag({

@@ -160,11 +160,6 @@ func (s *AuthService) SetAliyunCaptchaService(aliyunCaptchaService *AliyunCaptch
 	s.aliyunCaptchaService = aliyunCaptchaService
 }
 
-// PointsSystemUserAccessAllowed exposes only the current user's access decision.
-func (s *AuthService) PointsSystemUserAccessAllowed(userID int64) bool {
-	return s != nil && s.cfg != nil && s.cfg.PointsSystem.UserAccessAllowed(userID)
-}
-
 func (s *AuthService) SetMCPGrantRevoker(revoker MCPGrantRevoker) {
 	s.mcpGrantRevoker = revoker
 }

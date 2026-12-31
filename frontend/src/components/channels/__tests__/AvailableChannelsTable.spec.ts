@@ -125,34 +125,6 @@ describe('AvailableChannelsTable responsive surfaces', () => {
     expect(desktop.get('[data-model-chip]').text()).toContain('claude-test:No pricing')
   })
 
-  it('keeps every model visible for private media channels on both surfaces', () => {
-    const wrapper = mountTable({
-      rows: [
-        {
-          name: 'Video Channel',
-          description: 'Grok and Seedance',
-          platforms: [
-            {
-              platform: 'openai',
-              groups: [],
-              supported_models: [
-                { name: 'grok-video', platform: 'openai', pricing: null },
-                { name: 'seedance-2.0', platform: 'openai', pricing: null },
-              ],
-            },
-          ],
-        },
-      ],
-    })
-
-    for (const testId of ['desktop-channels', 'mobile-channels']) {
-      const surface = wrapper.get(`[data-testid="${testId}"]`)
-      expect(surface.text()).toContain('Video Channel')
-      expect(surface.text()).toContain('grok-video')
-      expect(surface.text()).toContain('seedance-2.0')
-    }
-  })
-
   it('renders a mobile-only readable surface with groups, rates, peaks, and model pricing chips', () => {
     const wrapper = mountTable()
     const mobile = wrapper.get('[data-testid="mobile-channels"]')

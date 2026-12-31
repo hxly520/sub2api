@@ -1128,18 +1128,18 @@ LIMIT 1`, userID)
 	return &snapshot, rows.Err()
 }
 
-func nullableInt64Ptr(v sql.NullInt64) *int64 {
-	if !v.Valid {
-		return nil
-	}
-	return &v.Int64
-}
-
 func nullableFloat64Ptr(v sql.NullFloat64) *float64 {
 	if !v.Valid {
 		return nil
 	}
 	return &v.Float64
+}
+
+func nullableInt64Ptr(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	return &v.Int64
 }
 
 func generateAffiliateCode() (string, error) {

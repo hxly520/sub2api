@@ -333,7 +333,7 @@ func (s *defaultOpenAIWSStateStore) DeleteResponseConn(responseID string) {
 
 func (s *defaultOpenAIWSStateStore) BindSessionTurnState(groupID int64, sessionHash, turnState string, ttl time.Duration) {
 	key := openAIWSSessionTurnStateKey(groupID, sessionHash)
-	state := normalizeOpenAICodexTurnState(turnState)
+	state := strings.TrimSpace(turnState)
 	if key == "" || state == "" {
 		return
 	}
@@ -360,11 +360,10 @@ func (s *defaultOpenAIWSStateStore) GetSessionTurnState(groupID int64, sessionHa
 	s.sessionToTurnStateMu.RLock()
 	binding, ok := s.sessionToTurnState[key]
 	s.sessionToTurnStateMu.RUnlock()
-	if !ok || now.After(binding.expiresAt) {
+	if !ok || now.After(binding.expiresAt) || strings.TrimSpace(binding.turnState) == "" {
 		return "", false
 	}
-	state := normalizeOpenAICodexTurnState(binding.turnState)
-	return state, state != ""
+	return binding.turnState, true
 }
 
 func (s *defaultOpenAIWSStateStore) DeleteSessionTurnState(groupID int64, sessionHash string) {

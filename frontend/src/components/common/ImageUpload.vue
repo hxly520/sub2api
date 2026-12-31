@@ -107,10 +107,10 @@ function removeImage() {
   emit('update:modelValue', '')
 }
 
-const rasterImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
-const acceptTypes = computed(() => props.mode === 'svg' ? '.svg' : rasterImageTypes.join(','))
 const resolvedUploadLabel = computed(() => props.uploadLabel || t('common.upload'))
 const resolvedRemoveLabel = computed(() => props.removeLabel || t('common.remove'))
+
+const acceptTypes = computed(() => props.mode === 'svg' ? '.svg' : 'image/*')
 
 const sanitizedValue = computed(() =>
   props.mode === 'svg' ? sanitizeSvg(props.modelValue ?? '') : ''
@@ -145,7 +145,7 @@ function handleUpload(event: Event) {
     }
     reader.readAsText(file)
   } else {
-    if (!rasterImageTypes.includes(file.type.toLowerCase())) {
+    if (!file.type.startsWith('image/')) {
       error.value = t('common.selectImageFile')
       input.value = ''
       return

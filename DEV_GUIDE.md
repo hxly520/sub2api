@@ -2,14 +2,12 @@
 
 > 本文档记录项目环境配置、常见坑点和注意事项，供 Claude Code 和团队成员参考。
 
-> 私有维护分支开始开发或合并官方版本前，必须先阅读 [私有二开维护与官方升级指南](docs/PRIVATE_CUSTOMIZATION_CN.md)。图片和视频接口以 [媒体 API 契约](docs/MEDIA_API_CN.md) 为准，不能从单个供应商示例反推公共协议。
-
 ## 一、项目基本信息
 
 | 项目 | 说明 |
 |------|------|
 | **上游仓库** | Wei-Shaw/sub2api |
-| **52Token 二开仓库** | hxly520/sub2api（长期公开；生产配置与凭据不得入库） |
+| **Fork 仓库** | bayma888/sub2api-bmai |
 | **技术栈** | Go 后端 (Ent ORM + Gin) + Vue3 前端 (pnpm) |
 | **数据库** | PostgreSQL 16 + Redis |
 | **包管理** | 后端: go modules, 前端: **pnpm**（不是 npm） |
@@ -51,12 +49,11 @@ npm install -g pnpm
 |----------|----------|----------|
 | **backend-ci.yml** | push, pull_request | 单元测试 + 集成测试 + golangci-lint v2.13 |
 | **security-scan.yml** | push, pull_request, 每周一 | govulncheck + gosec + pnpm audit |
-| **release.yml** | tag `v*-52t.*` | 构建私有发布（PR 不触发） |
+| **release.yml** | tag `v*` | 构建发布（PR 不触发） |
 
 ### CI 要求
 
 - Go 版本必须是 **1.27.5**：三个 workflow 都用 `go-version-file: backend/go.mod` 取版本，随后硬断言 `go version | grep -q 'go1.27.5'`。升级 Go 时要同时改 `backend/go.mod`、`backend-ci.yml`（两处）、`release.yml`、`security-scan.yml` 里的这句断言，**以及三个 Dockerfile 里的 Go 构建镜像**（`Dockerfile` / `deploy/Dockerfile` 的 `ARG GOLANG_IMAGE`、`backend/Dockerfile` 的 `FROM golang:`）。前者漏了 CI 会在版本校验步骤直接失败；**后者漏了 CI 不会报，而是等到有人用这些 Dockerfile 构建时才失败**（`go.mod requires go >= X (running Y; GOTOOLCHAIN=local)`）。
-- 独立积分服务的 Go 版本由 `points-system/go.mod` 与 `points-system/Dockerfile` 配套固定；只升级 Sub2API 时，不调整积分服务的构建镜像或生产容器。
 - 前端使用 `pnpm install --frozen-lockfile`，必须提交 `pnpm-lock.yaml`
 
 ### 本地测试命令
@@ -67,9 +64,6 @@ cd backend && go test -tags=unit ./...
 
 # 后端集成测试
 cd backend && go test -tags=integration ./...
-
-# 独立积分服务
-cd points-system && go test ./... -count=1 && go vet ./...
 
 # 代码质量检查
 cd backend && golangci-lint run ./...
@@ -319,7 +313,7 @@ golangci-lint run ./...
 ## 六、项目结构速览
 
 ```
-sub2api/
+sub2api-bmai/
 ├── backend/
 │   ├── cmd/server/          # 主程序入口
 │   ├── ent/                 # Ent ORM 生成代码

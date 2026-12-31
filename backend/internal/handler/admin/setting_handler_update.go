@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -160,7 +159,6 @@ type UpdateSettingsRequest struct {
 	APIBaseURL                  string                `json:"api_base_url"`
 	ContactInfo                 string                `json:"contact_info"`
 	DocURL                      string                `json:"doc_url"`
-	QQGroupURL                  string                `json:"qq_group_url"`
 	HomeContent                 string                `json:"home_content"`
 	CompactHomeEnabled          bool                  `json:"compact_home_enabled"`
 	HideCcsImportButton         bool                  `json:"hide_ccs_import_button"`
@@ -293,8 +291,6 @@ type UpdateSettingsRequest struct {
 	OpenAIAdvancedSchedulerWeightUpstreamCost          *string  `json:"openai_advanced_scheduler_weight_upstream_cost"`
 	OpenAIAdvancedSchedulerWeightPreviousResponse      *string  `json:"openai_advanced_scheduler_weight_previous_response"`
 	OpenAIAdvancedSchedulerWeightSessionSticky         *string  `json:"openai_advanced_scheduler_weight_session_sticky"`
-	OpenAIFirstResponseEnabled                         *bool    `json:"openai_first_response_enabled"`
-	OpenAIFirstResponseTimeoutMS                       *int     `json:"openai_first_response_timeout_ms"`
 
 	// 余额不足提醒
 	BalanceLowNotifyEnabled         *bool                   `json:"balance_low_notify_enabled"`
@@ -1266,35 +1262,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 	}
 
-	// QQ 群链接为空时隐藏；非空时必须是绝对 HTTP(S) URL。
-	req.QQGroupURL = strings.TrimSpace(req.QQGroupURL)
-	if req.QQGroupURL != "" {
-		if err := config.ValidateAbsoluteHTTPURL(req.QQGroupURL); err != nil {
-			response.BadRequest(c, "QQ Group URL must be an absolute http(s) URL")
-			return
-		}
-	}
-
 	// Frontend URL 验证
 	req.FrontendURL = strings.TrimSpace(req.FrontendURL)
 	if req.FrontendURL != "" {
 		if err := config.ValidateAbsoluteHTTPURL(req.FrontendURL); err != nil {
 			response.BadRequest(c, "Frontend URL must be an absolute http(s) URL")
-			return
-		}
-	}
-
-	// API Base URL is embedded into client-facing media download URLs. Keep it
-	// absolute and query-free so responses cannot inherit an invalid host/path.
-	req.APIBaseURL = strings.TrimRight(strings.TrimSpace(req.APIBaseURL), "/")
-	if req.APIBaseURL != "" {
-		if err := config.ValidateAbsoluteHTTPURL(req.APIBaseURL); err != nil {
-			response.BadRequest(c, "API Base URL must be an absolute http(s) URL")
-			return
-		}
-		parsedAPIBaseURL, err := url.Parse(req.APIBaseURL)
-		if err != nil || parsedAPIBaseURL.RawQuery != "" || parsedAPIBaseURL.User != nil {
-			response.BadRequest(c, "API Base URL must not include query parameters or user info")
 			return
 		}
 	}
@@ -1680,7 +1652,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		APIBaseURL:                             req.APIBaseURL,
 		ContactInfo:                            req.ContactInfo,
 		DocURL:                                 req.DocURL,
-		QQGroupURL:                             req.QQGroupURL,
 		HomeContent:                            req.HomeContent,
 		CompactHomeEnabled:                     req.CompactHomeEnabled,
 		HideCcsImportButton:                    req.HideCcsImportButton,
@@ -1917,18 +1888,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OpenAIAdvancedSchedulerWeightUpstreamCost:     stringSetting(req.OpenAIAdvancedSchedulerWeightUpstreamCost, previousSettings.OpenAIAdvancedSchedulerWeightUpstreamCost),
 		OpenAIAdvancedSchedulerWeightPreviousResponse: stringSetting(req.OpenAIAdvancedSchedulerWeightPreviousResponse, previousSettings.OpenAIAdvancedSchedulerWeightPreviousResponse),
 		OpenAIAdvancedSchedulerWeightSessionSticky:    stringSetting(req.OpenAIAdvancedSchedulerWeightSessionSticky, previousSettings.OpenAIAdvancedSchedulerWeightSessionSticky),
-		OpenAIFirstResponseEnabled: func() bool {
-			if req.OpenAIFirstResponseEnabled != nil {
-				return *req.OpenAIFirstResponseEnabled
-			}
-			return previousSettings.OpenAIFirstResponseEnabled
-		}(),
-		OpenAIFirstResponseTimeoutMS: func() int {
-			if req.OpenAIFirstResponseTimeoutMS != nil {
-				return *req.OpenAIFirstResponseTimeoutMS
-			}
-			return previousSettings.OpenAIFirstResponseTimeoutMS
-		}(),
 		BalanceLowNotifyEnabled: func() bool {
 			if req.BalanceLowNotifyEnabled != nil {
 				return *req.BalanceLowNotifyEnabled
@@ -2357,7 +2316,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		APIBaseURL:                                             updatedSettings.APIBaseURL,
 		ContactInfo:                                            updatedSettings.ContactInfo,
 		DocURL:                                                 updatedSettings.DocURL,
-		QQGroupURL:                                             updatedSettings.QQGroupURL,
 		HomeContent:                                            updatedSettings.HomeContent,
 		CompactHomeEnabled:                                     updatedSettings.CompactHomeEnabled,
 		HideCcsImportButton:                                    updatedSettings.HideCcsImportButton,
@@ -2445,8 +2403,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OpenAIAdvancedSchedulerEffectiveWeightUpstreamCost:     updatedSettings.OpenAIAdvancedSchedulerEffectiveWeightUpstreamCost,
 		OpenAIAdvancedSchedulerEffectiveWeightPreviousResponse: updatedSettings.OpenAIAdvancedSchedulerEffectiveWeightPreviousResponse,
 		OpenAIAdvancedSchedulerEffectiveWeightSessionSticky:    updatedSettings.OpenAIAdvancedSchedulerEffectiveWeightSessionSticky,
-		OpenAIFirstResponseEnabled:                             updatedSettings.OpenAIFirstResponseEnabled,
-		OpenAIFirstResponseTimeoutMS:                           updatedSettings.OpenAIFirstResponseTimeoutMS,
 		BalanceLowNotifyEnabled:                                updatedSettings.BalanceLowNotifyEnabled,
 		BalanceLowNotifyThreshold:                              updatedSettings.BalanceLowNotifyThreshold,
 		BalanceLowNotifyRechargeURL:                            updatedSettings.BalanceLowNotifyRechargeURL,

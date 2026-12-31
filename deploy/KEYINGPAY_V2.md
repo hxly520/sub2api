@@ -70,6 +70,12 @@ Use `Full (strict)` origin TLS. Do not create a broad skip rule for all `/api/*`
 - Return URL: `https://52token.org/payment/result`
 - Keys: merchant private key and platform public key from the KeyingPay merchant console
 
+Enable KeyingPay in **Admin → System Settings → Payment**, then add a KeyingPay
+provider instance and select Alipay, WeChat Pay, or both. The current upstream
+console assigns a given method to one enabled provider; disable the conflicting
+method on the previous provider before switching. Existing provider credentials,
+merchant snapshots, and recharge orders do not need a schema migration.
+
 The merchant private key and platform public key use the existing provider
 configuration storage and are omitted from admin API responses. Restrict
 database and backup access accordingly. Never place them in Nginx, Cloudflare

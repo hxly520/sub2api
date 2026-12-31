@@ -89,7 +89,7 @@ func TestGrokMediaErrorRewritesKeepPriority(t *testing.T) {
 				BindErrorPassthroughService(c, rules)
 				wantStatus, wantMessage = http.StatusUnprocessableEntity, "Configured error"
 				if tt.passthroughBody {
-					wantMessage = "Original error: [upstream URL]"
+					wantMessage = "Original error: https://example.test?access_token=***"
 				}
 			}
 			svc := &OpenAIGatewayService{accountRepo: &grokQuotaAccountRepo{}}

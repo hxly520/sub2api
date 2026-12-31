@@ -30,22 +30,21 @@ type AvailableGroupRef struct {
 // AvailableChannel 可用渠道视图：用于「可用渠道」页面展示渠道基础信息 +
 // 关联的分组 + 推导出的支持模型列表（无通配符）。
 type AvailableChannel struct {
-	ID                     int64
-	Name                   string
-	Description            string
-	Status                 string
-	BillingModelSource     string
-	RestrictModels         bool
-	Groups                 []AvailableGroupRef
-	SupportedModels        []SupportedModel
-	SupportedModelsByGroup map[int64][]SupportedModel
+	ID                 int64
+	Name               string
+	Description        string
+	Status             string
+	BillingModelSource string
+	RestrictModels     bool
+	Groups             []AvailableGroupRef
+	SupportedModels    []SupportedModel
 }
 
 // ListAvailable 返回所有渠道的可用视图：每个渠道附带关联分组信息与支持模型列表。
 //
-// 模型只来自渠道定价中配置的具体模型名，不读取上游账号 model_mapping，也不读取
-// 分组自定义 /v1/models 列表。这样页面与管理员的渠道定价配置保持一致，同时避免暴露
-// 上游账号能力。模型按分组平台保存，防止跨平台展示。
+// 支持模型通过 (*Channel).SupportedModels() 计算（mapping ∪ pricing 并联）。
+// 对于渠道未配置定价的模型，进一步用 PricingService 的全局 LiteLLM 数据合成
+// 一份展示用定价，让用户看到默认价格而非"未配置"。
 //
 // 关联分组信息通过 groupRepo.ListActive 查询后按 ID 映射；渠道 GroupIDs 中未在活跃列表中
 // 的分组（已停用或删除）会被忽略。
@@ -83,40 +82,28 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 	out := make([]AvailableChannel, 0, len(channels))
 	for i := range channels {
 		ch := &channels[i]
-		attachedGroups := make([]AvailableGroupRef, 0, len(ch.GroupIDs))
+		groups := make([]AvailableGroupRef, 0, len(ch.GroupIDs))
 		for _, gid := range ch.GroupIDs {
 			if ref, ok := groupByID[gid]; ok {
-				attachedGroups = append(attachedGroups, ref)
+				groups = append(groups, ref)
 			}
 		}
-		sort.SliceStable(attachedGroups, func(i, j int) bool {
-			return strings.ToLower(attachedGroups[i].Name) < strings.ToLower(attachedGroups[j].Name)
-		})
+		sort.SliceStable(groups, func(i, j int) bool { return groups[i].Name < groups[j].Name })
 
 		ch.normalizeBillingModelSource()
-		channelModels := configuredChannelPricingModels(ch)
-		supportedByGroup := make(map[int64][]SupportedModel, len(attachedGroups))
 
-		for _, group := range attachedGroups {
-			groupModels := supportedModelsForPlatform(channelModels, group.Platform)
-			if group.Platform == PlatformComposite {
-				groupModels = append([]SupportedModel(nil), channelModels...)
-			}
-			fillGlobalPricingFallback(s.pricingService, groupModels)
-			supportedByGroup[group.ID] = groupModels
-		}
-		fillGlobalPricingFallback(s.pricingService, channelModels)
+		supported := ch.SupportedModels()
+		fillGlobalPricingFallback(s.pricingService, supported)
 
 		out = append(out, AvailableChannel{
-			ID:                     ch.ID,
-			Name:                   ch.Name,
-			Description:            ch.Description,
-			Status:                 ch.Status,
-			BillingModelSource:     ch.BillingModelSource,
-			RestrictModels:         ch.RestrictModels,
-			Groups:                 attachedGroups,
-			SupportedModels:        channelModels,
-			SupportedModelsByGroup: supportedByGroup,
+			ID:                 ch.ID,
+			Name:               ch.Name,
+			Description:        ch.Description,
+			Status:             ch.Status,
+			BillingModelSource: ch.BillingModelSource,
+			RestrictModels:     ch.RestrictModels,
+			Groups:             groups,
+			SupportedModels:    supported,
 		})
 	}
 
@@ -126,67 +113,12 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 	return out, nil
 }
 
-// configuredChannelPricingModels returns only concrete models explicitly listed
-// in channel pricing. Channel mappings, account mappings and group model lists
-// are deliberately not part of the user-facing model catalogue.
-func configuredChannelPricingModels(ch *Channel) []SupportedModel {
-	if ch == nil || len(ch.ModelPricing) == 0 {
-		return nil
-	}
-
-	models := make([]SupportedModel, 0)
-	seen := make(map[string]struct{})
-	for i := range ch.ModelPricing {
-		pricing := &ch.ModelPricing[i]
-		platform := strings.TrimSpace(pricing.Platform)
-		if platform == "" {
-			continue
-		}
-		for _, configuredName := range pricing.Models {
-			name := strings.TrimSpace(configuredName)
-			if name == "" || strings.Contains(name, wildcardSuffix) {
-				continue
-			}
-			key := strings.ToLower(platform) + "\x00" + strings.ToLower(name)
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			clone := pricing.Clone()
-			models = append(models, SupportedModel{
-				Name:     name,
-				Platform: platform,
-				Pricing:  &clone,
-			})
-		}
-	}
-	sort.SliceStable(models, func(i, j int) bool {
-		leftPlatform := strings.ToLower(models[i].Platform)
-		rightPlatform := strings.ToLower(models[j].Platform)
-		if leftPlatform != rightPlatform {
-			return leftPlatform < rightPlatform
-		}
-		return strings.ToLower(models[i].Name) < strings.ToLower(models[j].Name)
-	})
-	return models
-}
-
-func supportedModelsForPlatform(models []SupportedModel, platform string) []SupportedModel {
-	out := make([]SupportedModel, 0, len(models))
-	for i := range models {
-		if models[i].Platform == platform {
-			out = append(out, models[i])
-		}
-	}
-	return out
-}
-
 // fillGlobalPricingFallback 对未命中渠道定价的支持模型，从全局 LiteLLM 数据合成一份
 // 展示用定价。仅用于「可用渠道」展示，不影响真实计费链路。
 //
 // 触发条件：
 //  1. Pricing == nil（渠道完全没声明该模型的定价条目）
-//  2. Pricing 非 nil但所有价格字段为空（admin UI 建了条目但没填价格）
+//  2. Pricing 非 nil 但所有价格字段为空（admin UI 建了条目但没填价格）
 //
 // 当 pricingService 为 nil（测试场景），跳过价格回落。
 // 可用渠道与模型广场共用。
@@ -225,7 +157,7 @@ func pricingNeedsFallback(p *ChannelModelPricing) bool {
 // 仅用于展示。
 //
 // 计费模式优先级：
-//  1. 渠道已选 BillingMode（admin 在 UI 里选了 image / per_request / video 但没填价的场景，
+//  1. 渠道已选 BillingMode（admin 在 UI 里选了 image / per_request 但没填价的场景，
 //     按选定模式合成对应字段）
 //  2. LiteLLM mode="image_generation" → image
 //  3. 默认 token
@@ -244,7 +176,7 @@ func synthesizePricingFromLiteLLM(lp *LiteLLMModelPricing, existing *ChannelMode
 		mode = BillingModeImage
 	}
 
-	if mode == BillingModeImage || mode == BillingModePerRequest || mode == BillingModeVideo {
+	if mode == BillingModeImage || mode == BillingModePerRequest {
 		return &ChannelModelPricing{
 			BillingMode:                mode,
 			PerRequestPrice:            nonZeroPtr(lp.OutputCostPerImage),

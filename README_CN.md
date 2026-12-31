@@ -205,19 +205,6 @@ Sub2API 是一个 AI API 网关平台，用于分发和管理 AI 产品订阅的
 - **管理后台** - Web 界面进行监控和管理
 - **外部系统集成** - 支持通过 iframe 嵌入外部系统（如工单等），扩展管理后台功能
 
-## 私有维护分支说明
-
-本仓库是 `hxly520/sub2api` 的 52Token 维护主线。当前实施中的升级候选基于官方 `v0.2.28`，分支 `codex/upgrade-v0.2.28-52t`，候选版本 `0.2.28-52t.1`；尚未发布或切换生产。准确提交、测试和交付状态见 [v0.2.28 升级交接](docs/RELEASE_V0_2_28_52T_1_CN.md)。
-
-- **全部停用提链/额度卡**：移除 Sub2API 内提链中心、管理页、API、专用鉴权/计费和公共额度卡页，独立额度卡部署不再属于发布范围。旧 Key 必须失败关闭，不得回落为普通 Key 扣创建者余额。
-- **保留其他二开**：积分/签到同库桥接；首字 Token/TTFT 优化；Codex 响应头单值 48 KiB 保护；KeyingPay V2（可盈Pay）；现有首页、帮助页、Logo 与导航。媒体路由、任务、重试和计费采用官方 v0.2.28 行为，不保留私有媒体冻结/核销或签名代理。
-- **官方媒体边界**：生图工作台使用官方同步 `/v1/images/generations` 与 `/v1/images/edits`，不依赖对象存储。官方异步图片仅在另有调用方明确配置对象存储时使用；非官方 OpenAI 通用视频链路停用，视频能力遵循官方实现与平台准入。
-- **官方核心优先**：网关、协议、通用计费、重试、缓存、账号调度和媒体行为采用官方 v0.2.28，不恢复旧广泛请求重放、私有媒体计费旁路或旧视频适配。
-- **数据不删除**：`194_link_cards.sql`、媒体历史迁移、表和资金流水保留作审计；额度卡迁移按文档记录跳过，私有媒体任务与冻结记录只读，不重跑、不自动清算或退款。新官方迁移按完整文件名与 checksum 和既有同号文件独立共存。
-- **仅人工切换 Sub2API**：按本轮发布流程构建并校验不可变镜像，上传/缓存后由维护者手工替换。积分、生图工作台、数据库、Redis、Nginx 和宿主静态文件不随该镜像自动修改。
-
-本节描述当前候选源码范围，不代表生产已经切换或工作台已部署新构建。旧发布交接与媒体冻结/代理内容均是对应历史版本的审计记录，不是当前运行契约。维护入口见 [AGENTS.md](AGENTS.md)、[二开功能清单](docs/PRIVATE_CUSTOMIZATION_CN.md) 和 [发布运行手册](docs/PRIVATE_RELEASE_RUNBOOK_CN.md)。
-
 ## 生态项目
 
 围绕 Sub2API 的社区扩展与集成项目：
@@ -276,8 +263,6 @@ fast_mode = true
 
 ## 部署方式
 
-> 52Token 生产候选只通过 GitHub Actions/GHCR 发布，由维护者手工 Compose 切换。下方脚本安装为官方通用说明，不得用于覆盖已包含私有迁移和二开模块的生产数据库。具体见 [二开发布手册](docs/PRIVATE_RELEASE_RUNBOOK_CN.md)。
-
 ### 方式一：脚本安装（推荐）
 
 一键安装脚本，自动从 GitHub Releases 下载预编译的二进制文件。
@@ -322,7 +307,7 @@ sudo systemctl enable sub2api
 
 #### 升级
 
-官方安装版可以直接在 **管理后台** 左上角点击 **检测更新** 按钮进行在线升级；该更新器固定读取 `Wei-Shaw/sub2api` 官方 Release。52Token 私有候选（含积分、媒体迁移或前端资产）不走此入口，必须按下方私有 Tag/GHCR/Compose 流程由维护者手工切换。
+可以直接在 **管理后台** 左上角点击 **检测更新** 按钮进行在线升级。
 
 网页升级功能支持：
 - 自动检测新版本
@@ -387,7 +372,7 @@ docker compose logs -f sub2api
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/hxly520/sub2api.git
+git clone https://github.com/Wei-Shaw/sub2api.git
 cd sub2api/deploy
 
 # 2. 复制环境配置文件
@@ -531,7 +516,7 @@ rm -rf data/ postgres_data/ redis_data/
 Apple 芯片 Mac 在 macOS 26 上可使用 Apple `container` 1.1.0 或更高版本运行完整的 Sub2API、PostgreSQL 和 Redis：
 
 ```bash
-git clone https://github.com/hxly520/sub2api.git
+git clone https://github.com/Wei-Shaw/sub2api.git
 cd sub2api/deploy
 ./apple-container.sh init
 ./apple-container.sh up
@@ -548,7 +533,7 @@ cd sub2api/deploy
 
 #### 前置条件
 
-- Go 1.27.0+
+- Go 1.21+
 - Node.js 18+
 - PostgreSQL 15+
 - Redis 7+
@@ -557,7 +542,7 @@ cd sub2api/deploy
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/hxly520/sub2api.git
+git clone https://github.com/Wei-Shaw/sub2api.git
 cd sub2api
 
 # 2. 安装 pnpm（如果还没有安装）
@@ -888,3 +873,7 @@ Copyright (c) 2026 Wesley Liddick
 **如果觉得有用，请给个 Star 支持一下！**
 
 </div>
+
+## 52Token 二开
+
+仅维护可盈支付 V2、独立生图工作台接入和 52Token 首页/帮助。见[二开清单](docs/PRIVATE_CUSTOMIZATION_CN.md)、[发布手册](docs/PRIVATE_RELEASE_RUNBOOK_CN.md)和[数据库退役说明](docs/DATABASE_RETIREMENT_CN.md)。

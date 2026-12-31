@@ -335,9 +335,6 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.DocURL != after.DocURL {
 		changed = append(changed, "doc_url")
 	}
-	if before.QQGroupURL != after.QQGroupURL {
-		changed = append(changed, "qq_group_url")
-	}
 	if before.HomeContent != after.HomeContent {
 		changed = append(changed, "home_content")
 	}
@@ -559,12 +556,6 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.OpenAIAdvancedSchedulerWeightSessionSticky != after.OpenAIAdvancedSchedulerWeightSessionSticky {
 		changed = append(changed, "openai_advanced_scheduler_weight_session_sticky")
-	}
-	if before.OpenAIFirstResponseEnabled != after.OpenAIFirstResponseEnabled {
-		changed = append(changed, "openai_first_response_enabled")
-	}
-	if before.OpenAIFirstResponseTimeoutMS != after.OpenAIFirstResponseTimeoutMS {
-		changed = append(changed, "openai_first_response_timeout_ms")
 	}
 	// 余额、订阅到期与账号限额通知
 	if before.BalanceLowNotifyEnabled != after.BalanceLowNotifyEnabled {

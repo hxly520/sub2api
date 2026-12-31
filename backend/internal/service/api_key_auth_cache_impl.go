@@ -14,9 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-// v29 includes the force_openai_ultrafast field and group image_price_8k.
-// Older snapshots fall back through the standard-key-only repository lookup.
-const apiKeyAuthSnapshotVersion = 29
+const apiKeyAuthSnapshotVersion = 29 // v29: group image_price_8k
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int

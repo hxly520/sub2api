@@ -1,9 +1,8 @@
 # Public API origin for api.52token.org.
 # Install cloudflare-real-ip.conf.example separately in conf.d first.
-# The API location intentionally remains a catch-all so OpenAI, Anthropic,
-# Gemini, Codex, OpenClaw, payment callbacks and future official routes keep
-# their existing paths. Cloudflare WAF/Cache Rules provide the public edge
-# policy; do not narrow this location without a route contract review.
+# Keep the API proxy generic so official gateway routes and payment callbacks
+# retain their existing paths. The exact-root and help pages are deployed
+# independently from the Sub2API image.
 
 server {
     listen 80;
@@ -29,7 +28,7 @@ server {
     client_body_timeout 600s;
     send_timeout 1800s;
 
-    # Preserve the static public/help remediation already used on this host.
+    # Script-free public pages served from separate host assets.
     include /etc/nginx/snippets/52token-public-root.inc;
     include /etc/nginx/snippets/52token-public-help.inc;
 
@@ -39,10 +38,6 @@ server {
     if ($http_origin = "https://image.52token.org") {
         set $sub2api_cors_origin $http_origin;
     }
-    add_header Access-Control-Allow-Origin $sub2api_cors_origin always;
-    add_header Access-Control-Expose-Headers "X-Request-Id, X-Client-Request-Id, Request-Id, OpenAI-Processing-Ms, X-Accel-Buffering" always;
-    add_header Vary Origin always;
-
     location @sub2api_cors_preflight {
         add_header Access-Control-Allow-Origin $sub2api_cors_origin always;
         add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
@@ -52,10 +47,6 @@ server {
         add_header Vary Origin always;
         return 204;
     }
-
-    # The points balance bridge is container-internal. Public requests must
-    # never reach its HMAC verification or idempotency tables.
-    location = /api/internal/points/credits { return 404; }
 
     location / {
         error_page 418 = @sub2api_cors_preflight;
@@ -76,12 +67,6 @@ server {
         proxy_set_header Connection $sub2api_connection_upgrade;
 
         proxy_buffering off;
-        # Codex may return an opaque turn-state header. Keep a bounded,
-        # dedicated response-header budget so large state cannot be dropped by
-        # the edge while ordinary SSE remains unbuffered.
-        proxy_buffer_size 128k;
-        proxy_buffers 8 128k;
-        proxy_busy_buffers_size 256k;
         proxy_request_buffering off;
         proxy_cache off;
         proxy_no_cache 1;
@@ -89,6 +74,13 @@ server {
         proxy_max_temp_file_size 0;
         gzip off;
         tcp_nodelay on;
+        # Own the allow-origin header at this edge so an upstream policy
+        # cannot cause duplicate allow-origin headers or widen this allowlist.
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Expose-Headers;
+        add_header Access-Control-Allow-Origin $sub2api_cors_origin always;
+        add_header Access-Control-Expose-Headers "X-Request-Id, X-Client-Request-Id, Request-Id, OpenAI-Processing-Ms, X-Accel-Buffering" always;
+        add_header Vary Origin always;
         add_header X-Accel-Buffering no always;
         add_header Cache-Control "no-store, no-transform" always;
 

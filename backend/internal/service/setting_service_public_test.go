@@ -17,16 +17,6 @@ type settingPublicRepoStub struct {
 	err    error
 }
 
-func TestSettingServiceGetPublicSettingsFiltersInvalidSiteLogo(t *testing.T) {
-	svc := NewSettingService(&settingPublicRepoStub{values: map[string]string{
-		SettingKeySiteLogo: "data:image/png;base64,bm90IGFuIGltYWdl",
-	}}, &config.Config{})
-
-	settings, err := svc.GetPublicSettings(context.Background())
-	require.NoError(t, err)
-	require.Empty(t, settings.SiteLogo)
-}
-
 func (s *settingPublicRepoStub) Get(ctx context.Context, key string) (*Setting, error) {
 	panic("unexpected Get call")
 }
@@ -251,30 +241,6 @@ func TestSettingService_GetPublicSettings_FallsBackToConfigForWeChatOAuthCapabil
 	require.True(t, settings.WeChatOAuthOpenEnabled)
 	require.False(t, settings.WeChatOAuthMPEnabled)
 	require.False(t, settings.WeChatOAuthMobileEnabled)
-}
-
-func TestSettingService_GetFrameSrcOrigins_IncludesConfiguredPointsService(t *testing.T) {
-	svc := NewSettingService(&settingPublicRepoStub{
-		values: map[string]string{
-			SettingKeyHomeContent:                 "https://content.example.test/home",
-			SettingKeyPurchaseSubscriptionURL:     "https://billing.example.test/subscribe",
-			SettingKeyPurchaseSubscriptionEnabled: "true",
-			SettingKeyCustomMenuItems: `[{"id":"canvas","url":"https://canvas.example.test/app"},` +
-				`{"id":"duplicate","url":"https://points.example.test/help"}]`,
-		},
-	}, &config.Config{PointsSystem: config.PointsSystemConfig{
-		Enabled:   false,
-		PublicURL: "https://points.example.test",
-	}})
-
-	origins, err := svc.GetFrameSrcOrigins(context.Background())
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{
-		"https://points.example.test",
-		"https://content.example.test",
-		"https://billing.example.test",
-		"https://canvas.example.test",
-	}, origins)
 }
 
 // subscription_enabled gates the user-facing "My Subscriptions" sidebar entry and

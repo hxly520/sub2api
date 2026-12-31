@@ -588,7 +588,7 @@ import {
   sanitizeHomeContentHtml,
 } from '@/utils/homeContent'
 import { sanitizeUrl } from '@/utils/url'
-import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
+import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 
 type HomeIconName =
   | 'key'
@@ -618,7 +618,9 @@ const authStore = useAuthStore()
 const appStore = useAppStore()
 
 const mobileNavOpen = ref(false)
-const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
+const modelPlazaEnabled = computed(() =>
+  resolveFeatureFlag(appStore.cachedPublicSettings, FeatureFlags.modelPlaza),
+)
 const isDark = ref(document.documentElement.classList.contains('dark'))
 
 const siteName = computed(
