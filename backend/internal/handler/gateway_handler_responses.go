@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -533,6 +532,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
 		attemptCtx = compositePoolReasoningEffortContext(attemptCtx, c, schedAPIKey, account, body, false)
+		guard := smartRouteBeginForward(c)
 		if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
 				h.responsesStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured", streamStarted)
@@ -566,6 +566,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		} else {
 			result, err = h.gatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
 		}
+		guard.finish(c, err, result != nil || delegatedResult != nil)
 		nonStreamDrain.noteForward(account, result, err)
 
 		if accountReleaseFunc != nil {
@@ -659,7 +660,6 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		if err != nil {
-			var failoverErr *service.UpstreamFailoverError
 			if !delegated && service.IsReasoningEffortPolicyDenied(err) {
 				respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
 					if streamStarted {
@@ -670,7 +670,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				})
 				return
 			}
-			if errors.As(err, &failoverErr) {
+			if failoverErr := smartRouteHandlerFailover(c, err, result != nil || delegatedResult != nil); failoverErr != nil {
 				// Can't failover if streaming semantic content was already sent
 				if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)

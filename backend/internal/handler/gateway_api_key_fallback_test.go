@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,24 +19,25 @@ import (
 )
 
 func TestSmartRouteRequestEligibility(t *testing.T) {
-	require.True(t, smartRouteRequestEligible([]byte(`{"model":"m","messages":[]}`), false))
-	require.False(t, smartRouteRequestEligible([]byte(`{"model":"m","stream":true}`), true))
-	require.False(t, smartRouteRequestEligible([]byte(`{"model":"m","previous_response_id":"r"}`), false))
-	require.False(t, smartRouteRequestEligible([]byte(`{"model":"m","tools":[{"type":"image_generation"}]}`), false))
-}
-
-func TestSmartRouteRetryableStatus(t *testing.T) {
-	require.True(t, smartRouteRetryableResponse(429, []byte(`capacity`)))
-	require.True(t, smartRouteRetryableResponse(502, nil))
-	require.True(t, smartRouteRetryableResponse(404, []byte(`{"error":{"code":"model_not_found"}}`)))
-	require.True(t, smartRouteRetryableResponse(422, []byte(`{"error":{"type":"unsupported_model"}}`)))
-	require.False(t, smartRouteRetryableResponse(400, []byte(`{"error":{"code":"invalid_request_error","message":"bad temperature"}}`)))
-	require.False(t, smartRouteRetryableResponse(404, []byte(`{"error":{"message":"model not found"}}`)))
-	require.False(t, smartRouteRetryableResponse(400, nil))
-	require.False(t, smartRouteRetryableResponse(504, nil))
-	require.False(t, smartRouteRetryableResponse(429, []byte(`rate limit exceeded`)))
-	require.False(t, smartRouteRetryableResponse(524, nil))
-	require.False(t, smartRouteRetryableResponse(500, nil))
+	for _, body := range []string{
+		`{"model":"m","messages":[]}`,
+		`{"model":"m","stream":true}`,
+		`{"model":"m","input":"write code for image_url or image_generation"}`,
+	} {
+		require.True(t, smartRouteRequestEligible([]byte(body)), body)
+	}
+	for _, body := range []string{
+		`{"model":"m","tools":[{"type":"image_generation"}]}`,
+		`{"model":"gpt-image-1"}`,
+		`{"model":"m","input":[{"content":[{"type":"input_image","image_url":"..."}]}]}`,
+		`{"model":"m","messages":[{"content":[{"type":"input_audio"}]}]}`,
+		`{"model":"m","tools":[{"type":"video_generation"}]}`,
+		`{"model":"m","conversation":"state"}`,
+		`{"model":"m","background":true}`,
+		`{"model":"m","stream":true,"input":[{"type":"compaction_trigger"}]}`,
+	} {
+		require.False(t, smartRouteRequestEligible([]byte(body)), body)
+	}
 }
 
 func TestSmartRouteHealthModelIsolationAndCooldown(t *testing.T) {
@@ -53,10 +55,12 @@ func TestSmartRouteHealthModelIsolationAndCooldown(t *testing.T) {
 	require.True(t, smartRouteAllow(10, "model-a"))
 	// Health enumeration is read-only; only the request about to invoke owns
 	// the single half-open probe.
-	require.True(t, smartRouteAcquire(10, "model-a"))
-	require.False(t, smartRouteAcquire(10, "model-a"))
+	var probe bool
+	require.True(t, smartRouteAcquire(10, "model-a", &probe))
+	require.True(t, probe)
+	require.False(t, smartRouteAcquire(10, "model-a", &probe))
 	smartRouteNeutral(10, "model-a")
-	require.True(t, smartRouteAcquire(10, "model-a"))
+	require.True(t, smartRouteAcquire(10, "model-a", &probe))
 }
 
 func TestSmartRoutePathEligibility(t *testing.T) {
@@ -88,7 +92,7 @@ func TestSmartRouteCandidateSwitchRestoresRequestAndWritesOneResponse(t *testing
 	var calls []int64
 	var bodies [][]byte
 
-	(&GatewayHandler{}).smartRouteInvokeCandidates(c, baseKey, []*service.APIKey{primary, fallback}, []byte(`{"model":"m"}`), "m", func() {
+	(&GatewayHandler{}).smartRouteInvokeCandidates(c, slices.Values([]*service.APIKey{primary, fallback}), []byte(`{"model":"m"}`), "m", false, func() {
 		key, ok := middleware2.GetAPIKeyFromContext(c)
 		require.True(t, ok)
 		calls = append(calls, *key.GroupID)
@@ -99,6 +103,7 @@ func TestSmartRouteCandidateSwitchRestoresRequestAndWritesOneResponse(t *testing
 		require.NoError(t, err)
 		bodies = append(bodies, attemptBody)
 		if *key.GroupID == primaryID {
+			markOpsRoutingCapacityLimited(c)
 			c.Writer.Header().Set("X-Per-Attempt", "discard-me")
 			c.Writer.WriteHeader(http.StatusBadGateway)
 			_, _ = c.Writer.Write([]byte(`{"error":{"message":"temporary"}}`))
@@ -131,8 +136,9 @@ func TestSmartRouteDoesNotRetryAfterUsageSubmitted(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyAPIKey), baseKey)
 	var calls int
 
-	(&GatewayHandler{}).smartRouteInvokeCandidates(c, baseKey, []*service.APIKey{{GroupID: &primaryID}, {GroupID: &fallbackID}}, []byte(`{"model":"m"}`), "m", func() {
+	(&GatewayHandler{}).smartRouteInvokeCandidates(c, slices.Values([]*service.APIKey{{GroupID: &primaryID}, {GroupID: &fallbackID}}), []byte(`{"model":"m"}`), "m", false, func() {
 		calls++
+		markOpsRoutingCapacityLimited(c)
 		c.Set(smartRouteUsageSubmittedContextKey, true)
 		c.Writer.WriteHeader(http.StatusBadGateway)
 		_, _ = c.Writer.Write([]byte(`{"error":{"message":"after usage"}}`))
@@ -156,9 +162,10 @@ func TestSmartRouteDoesNotRetryAfterFlush(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyAPIKey), baseKey)
 	var calls int
 
-	(&GatewayHandler{}).smartRouteInvokeCandidates(c, baseKey, []*service.APIKey{{GroupID: &primaryID}, {GroupID: &fallbackID}}, []byte(`{"model":"m"}`), "m", func() {
+	(&GatewayHandler{}).smartRouteInvokeCandidates(c, slices.Values([]*service.APIKey{{GroupID: &primaryID}, {GroupID: &fallbackID}}), []byte(`{"model":"m"}`), "m", false, func() {
 		calls++
 		c.Writer.WriteHeader(http.StatusBadGateway)
+		markOpsRoutingCapacityLimited(c)
 		c.Writer.Flush()
 		_, _ = c.Writer.Write([]byte(`partial`))
 	})
@@ -179,4 +186,99 @@ func mustAPIKeyFromContext(t *testing.T, c *gin.Context) *service.APIKey {
 	key, ok := middleware2.GetAPIKeyFromContext(c)
 	require.True(t, ok)
 	return key
+}
+
+func expireSmartRouteCooldown(t *testing.T, id int64, model string) time.Duration {
+	t.Helper()
+	smartRouteHealth.Lock()
+	defer smartRouteHealth.Unlock()
+	k := smartRouteKey(id, model)
+	e, ok := smartRouteHealth.entries[k]
+	require.True(t, ok)
+	require.False(t, e.probing)
+	e.until = time.Now().Add(-time.Second)
+	smartRouteHealth.entries[k] = e
+	return e.cooldown
+}
+
+func TestSmartRouteOneHalfOpenProbeAndBackoff(t *testing.T) {
+	resetSmartRouteHealthForTest()
+	t.Cleanup(resetSmartRouteHealthForTest)
+	const id, model = 61, "m"
+	for _, seconds := range []int{10, 20, 40, 60, 60} {
+		smartRouteFailure(id, model)
+		smartRouteFailure(id, model) // another in-flight error must not double the delay
+		require.False(t, smartRouteAllow(id, model))
+		require.Equal(t, time.Duration(seconds)*time.Second, expireSmartRouteCooldown(t, id, model))
+		ch := make(chan bool, 32)
+		for range cap(ch) {
+			go func() { var probe bool; ok := smartRouteAcquire(id, model, &probe); ch <- ok && probe }()
+		}
+		var probes int
+		for range cap(ch) {
+			if <-ch {
+				probes++
+			}
+		}
+		require.Equal(t, 1, probes)
+		require.False(t, smartRouteAllow(id, model))
+	}
+	smartRouteSuccess(id, model)
+	require.True(t, smartRouteAllow(id, model))
+}
+
+func TestSmartRouteOrderedRecoveryDuringLongStream(t *testing.T) {
+	resetSmartRouteHealthForTest()
+	t.Cleanup(resetSmartRouteHealthForTest)
+	const model = "m"
+	a, b, d := int64(71), int64(72), int64(73)
+	candidates := []*service.APIKey{{GroupID: &a}, {GroupID: &b}, {GroupID: &d}}
+	run := func(failed ...int64) []int64 {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Set(string(middleware2.ContextKeyAPIKey), candidates[0])
+		var calls []int64
+		(&GatewayHandler{}).smartRouteInvokeCandidates(c, slices.Values(candidates), nil, model, false, func() {
+			id := *mustAPIKeyFromContext(t, c).GroupID
+			calls = append(calls, id)
+			if slices.Contains(failed, id) {
+				markOpsRoutingCapacityLimited(c)
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no accounts"})
+				return
+			}
+			c.Writer.Flush()
+			const chunk = `data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+			_, err := c.Writer.WriteString(chunk)
+			require.NoError(t, err)
+			require.Equal(t, chunk, rec.Body.String(), "first delta must be visible before invoke returns")
+			require.True(t, smartRouteAllow(id, model), "other requests need not wait for this stream to end")
+		})
+		require.Equal(t, http.StatusOK, rec.Code)
+		return calls
+	}
+	require.Equal(t, []int64{a, b, d}, run(a, b))
+	require.Equal(t, []int64{d}, run())
+	expireSmartRouteCooldown(t, b, model)
+	require.Equal(t, []int64{b}, run())
+	expireSmartRouteCooldown(t, a, model)
+	require.Equal(t, []int64{a}, run())
+	require.Equal(t, []int64{a}, run())
+}
+
+func TestSmartRouteWriterBoundedErrors(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	w := newSmartRouteWriter(c.Writer)
+	w.WriteHeader(http.StatusBadGateway)
+	data := strings.Repeat("x", smartRouteErrorLimit)
+	_, err := w.WriteString(data)
+	require.NoError(t, err)
+	require.Zero(t, rec.Body.Len())
+	require.False(t, w.committed)
+	_, err = w.Write([]byte("!"))
+	require.NoError(t, err)
+	require.True(t, w.committed)
+	require.Equal(t, data+"!", rec.Body.String())
+	require.Equal(t, http.StatusBadGateway, rec.Code)
 }

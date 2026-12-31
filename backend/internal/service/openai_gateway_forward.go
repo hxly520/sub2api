@@ -1198,7 +1198,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	// #8933: the whole request gets at most one extra attempt after an upstream
 	// connection reset that happened before any byte reached the client. The
 	// retry stays on the same account and is invisible to failover accounting.
-	connectionResetRetryUsed := filteredRetry
+	// For smart routing a reset is ambiguous: the upstream may already be
+	// billing this request. Disable both transport and pre-output SSE replays.
+	connectionResetRetryUsed := filteredRetry || isSmartRouteRequest(ctx)
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	for {
 		// Build upstream request

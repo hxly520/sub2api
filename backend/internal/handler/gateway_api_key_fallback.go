@@ -1,12 +1,10 @@
 package handler
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
-	"io"
-	"net"
+	"iter"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -22,17 +21,18 @@ import (
 )
 
 // smartRouteHealth is deliberately process-local: it only suppresses a recently
-// failed group/model for a short period. Every candidate is still revalidated
-// against the live group before use, and a new request always starts at primary.
+// failed group/model for a short period. Reuse the authenticated primary group
+// snapshot and validate each fallback against the live group before use.
 var smartRouteHealth = struct {
 	sync.Mutex
 	entries map[string]smartRouteHealthEntry
 }{entries: make(map[string]smartRouteHealthEntry)}
 
 type smartRouteHealthEntry struct {
-	until   time.Time
-	probing bool
-	updated time.Time
+	until    time.Time
+	probing  bool
+	updated  time.Time
+	cooldown time.Duration
 }
 
 const smartRouteCooldown = 10 * time.Second
@@ -59,7 +59,8 @@ func smartRouteAllow(groupID int64, model string) bool {
 // smartRouteAcquire reserves a half-open probe only when this candidate is
 // actually about to be invoked. Reserving during candidate enumeration leaves
 // unattempted fallback groups permanently marked as probing.
-func smartRouteAcquire(groupID int64, model string) bool {
+func smartRouteAcquire(groupID int64, model string, probe *bool) bool {
+	*probe = false
 	now := time.Now()
 	key := smartRouteKey(groupID, model)
 	smartRouteHealth.Lock()
@@ -71,6 +72,7 @@ func smartRouteAcquire(groupID int64, model string) bool {
 	if e.probing || (!e.until.IsZero() && now.Before(e.until)) {
 		return false
 	}
+	*probe = true
 	e.probing = true
 	e.updated = now
 	smartRouteHealth.entries[key] = e
@@ -110,7 +112,18 @@ func smartRouteFailure(groupID int64, model string) {
 			}
 		}
 	}
-	smartRouteHealth.entries[key] = smartRouteHealthEntry{until: now.Add(smartRouteCooldown), updated: now}
+	// Back off only when a half-open probe failed, not on a burst of
+	// concurrent in-flight attempts returning the same error.
+	cooldown := smartRouteCooldown
+	if prev, ok := smartRouteHealth.entries[key]; ok {
+		if now.Before(prev.until) {
+			return
+		}
+		if prev.probing {
+			cooldown = min(6*smartRouteCooldown, max(smartRouteCooldown, 2*prev.cooldown))
+		}
+	}
+	smartRouteHealth.entries[key] = smartRouteHealthEntry{until: now.Add(cooldown), updated: now, cooldown: cooldown}
 }
 
 // smartRouteNeutral releases a half-open probe without declaring the group
@@ -126,51 +139,44 @@ func smartRouteNeutral(groupID int64, model string) {
 	smartRouteHealth.Unlock()
 }
 
-func smartRouteRetryableResponse(status int, body []byte) bool {
-	switch status {
-	case http.StatusBadGateway, http.StatusServiceUnavailable:
+// Match protocol fields, never example code or prose in a long prompt.
+func smartRouteHasMedia(value gjson.Result, depth int) bool {
+	if depth > 24 {
 		return true
-	case http.StatusTooManyRequests, 529:
-		// Do not fail over local/user rate-limit responses. Only capacity-style
-		// upstream throttling is safe to try on the next configured group.
-		lower := strings.ToLower(string(body))
-		return strings.Contains(lower, "capacity") || strings.Contains(lower, "overloaded") || strings.Contains(lower, "temporarily unavailable")
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity:
-		// Model capability is group-specific. Match only structured, known error
-		// codes; ordinary request validation errors must stay on the selected group.
-		code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "error.code").String()))
-		typ := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "error.type").String()))
-		switch code {
-		case "model_not_found", "model_unavailable", "unsupported_model", "model_not_supported":
-			return true
-		}
-		switch typ {
-		case "model_not_found", "model_unavailable", "unsupported_model", "model_not_supported":
-			return true
-		}
-	default:
-		return false
 	}
-	return false
+	found := false
+	value.ForEach(func(k, v gjson.Result) bool {
+		switch strings.ToLower(k.Str) {
+		case "image_url", "image_urls", "reference_image_urls", "audio_url", "input_audio", "input_image", "reference_videos", "video_url", "video_read", "audio", "modalities", "compaction_trigger":
+			found = true
+		case "type", "name":
+			if v.Type == gjson.String {
+				switch strings.ToLower(v.Str) {
+				case "compaction_trigger", "image_generation", "image_edit", "image_url", "image", "input_image", "output_image", "video_generation", "video_read", "video_url", "input_video", "audio_generation", "input_audio", "audio_url":
+					found = true
+				}
+			}
+		}
+		if !found && (v.IsObject() || v.IsArray()) {
+			found = smartRouteHasMedia(v, depth+1)
+		}
+		return !found
+	})
+	return found
 }
 
-func smartRouteRequestEligible(body []byte, stream bool) bool {
-	if stream || !gjson.ValidBytes(body) {
+func smartRouteRequestEligible(body []byte) bool {
+	if !gjson.ValidBytes(body) {
 		return false
 	}
-	// A Responses continuation is pinned to the group that created the response.
-	if gjson.GetBytes(body, "previous_response_id").Exists() {
+	model := gjson.GetBytes(body, "model")
+	if model.Type != gjson.String || len(model.Str) > 512 || strings.TrimSpace(model.Str) == "" || service.IsImageGenerationSafetyModel(model.Str) || service.IsExplicitImageGenerationIntentValidated("/v1/responses", model.Str, body) {
 		return false
 	}
-	// Media tools must never enter the text fallback loop. Keep this conservative
-	// so new tool spellings cannot accidentally be replayed on another group.
-	raw := strings.ToLower(string(body))
-	for _, marker := range []string{"image_generation", "video_generation", "audio_generation", "image_edit", "input_image", "image_url", "image_urls", "reference_image_urls", "input_audio", "audio_url", "reference_videos", "modalities", "compaction_trigger"} {
-		if strings.Contains(raw, marker) {
-			return false
-		}
+	if gjson.GetBytes(body, "conversation").Exists() || gjson.GetBytes(body, "background").Bool() {
+		return false
 	}
-	return true
+	return !smartRouteHasMedia(gjson.ParseBytes(body), 0)
 }
 
 func smartRouteCandidateIDs(key *service.APIKey) []int64 {
@@ -192,104 +198,141 @@ func smartRouteCloneKey(key *service.APIKey, group *service.Group) *service.APIK
 	return &cp
 }
 
-func (h *GatewayHandler) smartRouteCandidates(ctx context.Context, key *service.APIKey, model string) []*service.APIKey {
-	ids := smartRouteCandidateIDs(key)
-	if len(ids) == 0 || h == nil || h.gatewayService == nil {
+// Query candidates on demand. A healthy primary needs no fallback lookups.
+func (h *GatewayHandler) smartRouteCandidates(ctx context.Context, key *service.APIKey, model string, ownerID int64) iter.Seq[*service.APIKey] {
+	return func(yield func(*service.APIKey) bool) {
+		if h == nil || h.gatewayService == nil || key == nil || key.User == nil {
+			return
+		}
+		seen := make(map[int64]bool)
+		for i, id := range smartRouteCandidateIDs(key) {
+			if i > 4 || ctx.Err() != nil {
+				return
+			}
+			if id <= 0 || seen[id] {
+				continue
+			}
+			seen[id] = true
+			if ownerID != 0 && id != ownerID {
+				continue
+			}
+			if ownerID == 0 && !smartRouteAllow(id, model) {
+				continue
+			}
+			group, err := h.gatewayService.ResolveGroupByID(ctx, id)
+			if err != nil || group == nil || group.ID != id || !group.IsActive() || group.SubscriptionType != domain.SubscriptionTypeStandard || !key.User.CanBindGroup(group.ID, group.IsExclusive) {
+				if i == 0 {
+					return
+				}
+				continue
+			}
+			if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
+				continue
+			}
+			if !yield(smartRouteCloneKey(key, group)) {
+				return
+			}
+		}
+	}
+}
+
+// Buffer only small error responses. Success (including SSE), explicit flushes
+// and oversized errors commit synchronously, preserving native backpressure.
+const smartRouteErrorLimit = 32 << 10
+
+type smartRouteWriter struct {
+	gin.ResponseWriter
+	header    http.Header
+	status    int
+	body      bytes.Buffer
+	committed bool
+	onOutput  func()
+}
+
+func newSmartRouteWriter(dst gin.ResponseWriter) *smartRouteWriter {
+	return &smartRouteWriter{ResponseWriter: dst, header: dst.Header().Clone(), status: http.StatusOK}
+}
+func (w *smartRouteWriter) Header() http.Header {
+	if w.committed {
+		return w.ResponseWriter.Header()
+	}
+	return w.header
+}
+func (w *smartRouteWriter) WriteHeader(status int) {
+	if !w.Written() && status > 0 {
+		w.status = status
+	}
+}
+func (w *smartRouteWriter) Status() int   { return w.status }
+func (w *smartRouteWriter) Written() bool { return w.committed || w.body.Len() != 0 }
+func (w *smartRouteWriter) Size() int {
+	if w.committed {
+		return w.ResponseWriter.Size()
+	}
+	if w.body.Len() == 0 {
+		return -1
+	}
+	return w.body.Len()
+}
+func (w *smartRouteWriter) commit() error {
+	if w.committed {
 		return nil
 	}
-	out := make([]*service.APIKey, 0, len(ids))
-	seen := make(map[int64]struct{}, len(ids))
-	for _, id := range ids {
-		if id <= 0 {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		group, err := h.gatewayService.ResolveGroupByID(ctx, id)
-		if err != nil || group == nil || !group.IsActive() || group.SubscriptionType != domain.SubscriptionTypeStandard {
-			continue
-		}
-		if key.User == nil || !key.User.CanBindGroup(group.ID, group.IsExclusive) {
-			continue
-		}
-		if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
-			continue
-		}
-		if !smartRouteAllow(id, model) {
-			continue
-		}
-		out = append(out, smartRouteCloneKey(key, group))
+	w.committed = true
+	dst := w.ResponseWriter.Header()
+	clear(dst)
+	for k, v := range w.header {
+		dst[k] = v
 	}
-	return out
+	w.ResponseWriter.WriteHeader(w.status)
+	w.ResponseWriter.WriteHeaderNow()
+	if w.body.Len() != 0 {
+		_, err := w.body.WriteTo(w.ResponseWriter)
+		return err
+	}
+	return nil
+}
+func (w *smartRouteWriter) WriteHeaderNow() { _ = w.commit() }
+func (w *smartRouteWriter) Write(p []byte) (int, error) {
+	if !w.committed && w.status >= 400 && len(p) <= smartRouteErrorLimit-w.body.Len() {
+		return w.body.Write(p)
+	}
+	if err := w.commit(); err != nil {
+		return 0, err
+	}
+	n, err := w.ResponseWriter.Write(p)
+	if w.onOutput != nil && n > 0 && err == nil {
+		w.confirmOutput(string(p[:min(n, 512)]))
+	}
+	return n, err
+}
+func (w *smartRouteWriter) WriteString(s string) (int, error) {
+	if !w.committed && w.status >= 400 && len(s) <= smartRouteErrorLimit-w.body.Len() {
+		return w.body.WriteString(s)
+	}
+	if err := w.commit(); err != nil {
+		return 0, err
+	}
+	n, err := w.ResponseWriter.WriteString(s)
+	if w.onOutput != nil && n > 0 && err == nil {
+		w.confirmOutput(s[:min(n, 512)])
+	}
+	return n, err
 }
 
-// bufferedRouteWriter prevents an unsuccessful non-streaming attempt from
-// committing an error response before the next configured group is tried.
-type bufferedRouteWriter struct {
-	header  http.Header
-	body    bytes.Buffer
-	status  int
-	wrote   bool
-	flushed bool
-}
-
-func newBufferedRouteWriter() *bufferedRouteWriter {
-	return &bufferedRouteWriter{header: make(http.Header), status: http.StatusOK}
-}
-func (w *bufferedRouteWriter) Header() http.Header { return w.header }
-func (w *bufferedRouteWriter) WriteHeader(code int) {
-	if w.wrote {
+// A long-lived half-open stream is already serving the cheaper group. Do
+// not keep other requests on a fallback until the whole stream finishes.
+func (w *smartRouteWriter) confirmOutput(chunk string) {
+	if w.status != http.StatusOK || !strings.Contains(chunk, "data:") {
 		return
 	}
-	w.status = code
-	w.wrote = true
-}
-func (w *bufferedRouteWriter) WriteHeaderNow() {
-	if !w.wrote {
-		w.WriteHeader(w.status)
+	if strings.Contains(chunk, "\"choices\"") || strings.Contains(chunk, "response.output_text.delta") || strings.Contains(chunk, "response.function_call_arguments.delta") {
+		w.onOutput()
+		w.onOutput = nil
 	}
 }
-func (w *bufferedRouteWriter) Write(p []byte) (int, error) {
-	if !w.wrote {
-		w.WriteHeaderNow()
-	}
-	return w.body.Write(p)
-}
-func (w *bufferedRouteWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
-func (w *bufferedRouteWriter) Flush()                            { w.flushed = true; w.WriteHeaderNow() }
-func (w *bufferedRouteWriter) Status() int                       { return w.status }
-func (w *bufferedRouteWriter) Size() int                         { return w.body.Len() }
-func (w *bufferedRouteWriter) Written() bool                     { return w.wrote || w.body.Len() > 0 }
-func (w *bufferedRouteWriter) Reset(http.ResponseWriter) {
-	w.header = make(http.Header)
-	w.body.Reset()
-	w.status = http.StatusOK
-	w.wrote = false
-	w.flushed = false
-}
-func (w *bufferedRouteWriter) CloseNotify() <-chan bool { return make(chan bool) }
-func (w *bufferedRouteWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return nil, nil, errors.New("smart route buffered writer does not support hijacking")
-}
-func (w *bufferedRouteWriter) ReadFrom(r io.Reader) (int64, error) {
-	if !w.wrote {
-		w.WriteHeaderNow()
-	}
-	return io.Copy(&w.body, r)
-}
-func (w *bufferedRouteWriter) Pusher() http.Pusher { return nil }
-
-func copyBufferedResponse(dst gin.ResponseWriter, src *bufferedRouteWriter) {
-	for k, vals := range src.header {
-		dst.Header()[k] = append([]string(nil), vals...)
-	}
-	if src.Written() {
-		dst.WriteHeader(src.status)
-	}
-	_, _ = dst.Write(src.body.Bytes())
-}
+func (w *smartRouteWriter) Flush()                      { w.WriteHeaderNow(); w.ResponseWriter.Flush() }
+func (w *smartRouteWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func cloneGinKeys(keys map[string]any) map[string]any {
 	if len(keys) == 0 {
@@ -321,147 +364,173 @@ func smartRouteAttemptSucceeded(status int, written bool) bool {
 	return written && status >= http.StatusOK && status < http.StatusBadRequest
 }
 
-func (h *GatewayHandler) smartRouteInvoke(c *gin.Context, key *service.APIKey, body []byte, model string, invoke func()) {
-	candidates := h.smartRouteCandidates(c.Request.Context(), key, model)
-	h.smartRouteInvokeCandidates(c, key, candidates, body, model, invoke)
+// RejectUnresolvedSmartRouteModel terminates just this candidate. Aborting
+// the entire Gin request would also discard any later authorized groups.
+func RejectUnresolvedSmartRouteModel(c *gin.Context, message string) bool {
+	if _, ok := c.Writer.(*smartRouteWriter); !ok {
+		return false
+	}
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+	c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "model_not_found", "message": message}})
+	return true
 }
 
-// smartRouteInvokeCandidates contains the side-effecting dispatch seam so
-// candidate ordering, request isolation, and exactly-once response behavior can
-// be verified without constructing a live gateway repository.
-func (h *GatewayHandler) smartRouteInvokeCandidates(c *gin.Context, key *service.APIKey, candidates []*service.APIKey, body []byte, model string, invoke func()) {
-	if len(candidates) == 0 {
-		// Do not silently bypass a cooling/probing primary by invoking the
-		// original API-key group after the candidate filter excluded it.
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
-			"type":    "server_error",
-			"message": "No configured route is currently available; retry shortly",
-		}})
-		return
+// APIKeySmartRouteEnabled also tells the router to resolve a composite
+// platform only after selecting this request's group and public model.
+func APIKeySmartRouteEnabled(c *gin.Context) bool {
+	if c == nil || c.Request == nil || c.Request.URL == nil || !smartRoutePathEligible(c.Request.Method, c.Request.URL.Path) {
+		return false
 	}
-	originalRequest := c.Request
-	realWriter := c.Writer
+	key, ok := middleware2.GetAPIKeyFromContext(c)
+	return ok && key != nil && key.GroupID != nil && key.Group != nil && key.Group.ID == *key.GroupID &&
+		key.Group.SubscriptionType == domain.SubscriptionTypeStandard && key.Group.IsActive() &&
+		key.User != nil && key.User.CanBindGroup(*key.GroupID, key.Group.IsExclusive) && len(key.FallbackGroupIDs) > 0 && len(key.FallbackGroupIDs) <= 4
+}
+
+func (h *GatewayHandler) smartRouteInvokeCandidates(c *gin.Context, candidates iter.Seq[*service.APIKey], body []byte, model string, pinned bool, invoke func()) {
+	originalRequest, realWriter := c.Request, c.Writer
 	baseKeys := cloneGinKeys(c.Keys)
 	baseErrors := append(c.Errors[:0:0], c.Errors...)
-	originalBody := append([]byte(nil), body...)
-	var probeGroupID int64
-	probeActive := false
+	baseCtx := service.WithSmartRouteRPM(originalRequest.Context())
+	var probeID int64
+	var isProbe bool
+	var last *smartRouteWriter
 	defer func() {
-		if probeActive {
-			smartRouteNeutral(probeGroupID, model)
+		if probeID != 0 && isProbe {
+			smartRouteNeutral(probeID, model)
 		}
-		// Restore the caller's request, auth snapshot, error list and writer even
-		// if a native/generic handler panics or returns through an unusual branch.
-		c.Request = originalRequest
-		c.Writer = realWriter
-		c.Keys = cloneGinKeys(baseKeys)
-		c.Errors = append(baseErrors[:0:0], baseErrors...)
+		c.Request, c.Writer = originalRequest, realWriter
+		// Keep final Ops diagnostics but never leak a substituted credential.
+		if last != nil {
+			c.Set(string(middleware2.ContextKeyAPIKey), baseKeys[string(middleware2.ContextKeyAPIKey)])
+			c.Errors = append(baseErrors, c.Errors...)
+		}
 	}()
-
-	baseRequest := originalRequest.Clone(originalRequest.Context())
-	var lastBuffered *bufferedRouteWriter
-	attempted := false
-	for _, candidate := range candidates {
-		if candidate.GroupID == nil || !smartRouteAcquire(*candidate.GroupID, model) {
+	for candidate := range candidates {
+		if baseCtx.Err() != nil || c.IsAborted() || realWriter.Written() {
+			return
+		}
+		if candidate == nil || candidate.GroupID == nil {
 			continue
 		}
-		attempted = true
-		probeGroupID = *candidate.GroupID
-		probeActive = true
-		c.Keys = cloneGinKeys(baseKeys)
-		c.Errors = nil
+		id := *candidate.GroupID
+		if !pinned {
+			if !smartRouteAcquire(id, model, &isProbe) {
+				continue
+			}
+			probeID = id
+		}
+		c.Keys, c.Errors = cloneGinKeys(baseKeys), nil
 		c.Set(string(middleware2.ContextKeyAPIKey), candidate)
 		c.Set(smartRouteUsageSubmittedContextKey, false)
-
-		// Start every attempt with the selected candidate group in both request
-		// context and API-key context. Token pricing freezes ctxkey.Group, so
-		// retaining the authentication-time primary group here would price a
-		// fallback response with the wrong multiplier/policies.
-		candidateCtx := baseRequest.Context()
+		candidateCtx := service.WithoutCompositeRouteContext(baseCtx)
 		if candidate.Group != nil {
 			candidateCtx = context.WithValue(candidateCtx, ctxkey.Group, candidate.Group)
 		}
 		if candidate.User != nil {
 			candidateCtx = service.WithHeaderOverrideRequestScope(candidateCtx, candidate.User.ID, candidate.ID, candidate.GroupID)
 		}
-		request := baseRequest.Clone(candidateCtx)
-		request.Body = io.NopCloser(bytes.NewReader(originalBody))
-		c.Request = request
-
-		bw := newBufferedRouteWriter()
-		c.Writer = bw
+		req := originalRequest.Clone(candidateCtx)
+		req.Body = pkghttputil.NewPrereadBody(body)
+		last = newSmartRouteWriter(realWriter)
+		if isProbe {
+			last.onOutput = func() { smartRouteSuccess(id, model); isProbe = false }
+		}
+		c.Request, c.Writer = req, last
 		invoke()
-		lastBuffered = bw
-		usageSubmitted, _ := c.Get(smartRouteUsageSubmittedContextKey)
-		retryableFailure := !bw.flushed && originalRequest.Context().Err() == nil && smartRouteRetryableResponse(bw.status, bw.body.Bytes())
-		if retryableFailure {
-			smartRouteFailure(*candidate.GroupID, model)
-			probeActive = false
-			if usageSubmitted != true && originalRequest.Context().Err() == nil {
-				continue
-			}
-			// Never replay once any usage record was submitted; still retain the
-			// failure health signal for the next independent request.
-			copyBufferedResponse(realWriter, bw)
+		if !last.Written() && last.status == http.StatusOK && baseCtx.Err() == nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"type": "upstream_error", "message": "Upstream returned no response"}})
+		}
+		if pinned {
+			last.WriteHeaderNow()
 			return
 		}
-		if smartRouteAttemptSucceeded(bw.status, bw.Written()) {
-			smartRouteSuccess(*candidate.GroupID, model)
-		} else {
-			smartRouteNeutral(*candidate.GroupID, model)
+		_, streamFailed := service.GetOpsStreamError(c)
+		maySwitch := !last.committed && !realWriter.Written() && !c.IsAborted() && baseCtx.Err() == nil &&
+			!c.GetBool(cyberPolicyRecordedKey) && service.GetOpsCyberPolicy(c) == nil && service.GetOpsOpenAISafety(c) == nil &&
+			smartRouteCanReplay(c, last.status, last.body.Bytes())
+		switch {
+		case maySwitch || smartRouteShouldCool(c, last.status, last.body.Bytes()):
+			smartRouteFailure(id, model)
+		case isProbe && !streamFailed && baseCtx.Err() == nil && smartRouteAttemptSucceeded(last.status, last.Written()):
+			smartRouteSuccess(id, model)
+		case isProbe:
+			smartRouteNeutral(id, model)
 		}
-		probeActive = false
-		copyBufferedResponse(realWriter, bw)
-		return
+		probeID = 0
+		if !maySwitch {
+			break
+		}
 	}
-
-	if lastBuffered != nil {
-		// All remaining candidates may be cooling/probing concurrently. Return the
-		// last actual upstream failure instead of bypassing health state and
-		// issuing a second untracked request to the primary.
-		copyBufferedResponse(realWriter, lastBuffered)
-		return
-	}
-	if !attempted {
-		c.Writer = realWriter
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{
-			"type":    "server_error",
-			"message": "No configured route is currently available; retry shortly",
-		}})
+	if last != nil {
+		last.WriteHeaderNow()
+	} else if baseCtx.Err() == nil && !realWriter.Written() {
+		c.Header("Retry-After", "1")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "message": "No configured route is currently available; retry shortly"}})
 	}
 }
 
-// WithAPIKeySmartRouting wraps a protocol dispatcher so each candidate group
-// can be dispatched through its native OpenAI or generic handler. This keeps
-// the smart-route decision above platform dispatch and therefore also covers
-// OpenAI-family groups without changing their official handler implementation.
+// Use the native tenant-scoped response-owner store, not a client-supplied
+// group ID. A continuation is dispatched once, even during owner cooldown.
+func (h *GatewayHandler) smartRouteOwner(ctx context.Context, key *service.APIKey, responseID string) (int64, error) {
+	for _, id := range smartRouteCandidateIDs(key) {
+		if id <= 0 {
+			continue
+		}
+		owned, err := h.openAIGatewayService.ValidateOpenAIHTTPResponseOwner(ctx, id, responseID, key.UserID, key.ID)
+		if errors.Is(err, service.ErrStickySessionNotFound) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if owned {
+			return id, nil
+		}
+	}
+	return 0, nil
+}
+
 func (h *GatewayHandler) WithAPIKeySmartRouting(c *gin.Context, invoke func()) {
-	key, ok := middleware2.GetAPIKeyFromContext(c)
-	if !ok || key == nil || len(key.FallbackGroupIDs) == 0 || c == nil || c.Request == nil || c.Request.URL == nil || !smartRoutePathEligible(c.Request.Method, c.Request.URL.Path) {
+	if !APIKeySmartRouteEnabled(c) || c.Writer.Written() {
 		invoke()
 		return
 	}
+	key, _ := middleware2.GetAPIKeyFromContext(c)
 	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
 	if err != nil {
+		const component = "gateway.smart_route"
+		if !middleware2.RejectRequestBodyReadError(c, component, err) {
+			middleware2.AbortWithRequestBodyReadFailure(c, component, err)
+		}
+		return
+	}
+	c.Request.Body = pkghttputil.NewPrereadBody(body)
+	if _, valid := parseOpenAICompatibleStream(body); !valid || !smartRouteRequestEligible(body) {
 		invoke()
 		return
 	}
-	c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	ctx := c.Request.Context()
 	model := gjson.GetBytes(body, "model").String()
-	if strings.TrimSpace(model) == "" {
-		invoke()
-		return
+	var ownerID int64
+	if prev := gjson.GetBytes(body, "previous_response_id"); prev.Exists() && prev.Type != gjson.Null {
+		if prev.Type != gjson.String || strings.TrimSpace(prev.Str) == "" || !strings.HasSuffix(strings.TrimSuffix(c.Request.URL.Path, "/"), "/responses") {
+			invoke()
+			return
+		}
+		ownerID, err = h.smartRouteOwner(ctx, key, prev.Str)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "message": "Unable to verify response ownership; retry shortly"}})
+			return
+		}
+		if ownerID == 0 {
+			// Other native protocols (e.g. Gemini) manage their own state.
+			// Preserve normal primary validation and never retry a continuation.
+			invoke()
+			return
+		}
 	}
-	stream, validStream := parseOpenAICompatibleStream(body)
-	if !validStream {
-		invoke()
-		return
-	}
-	if !smartRouteRequestEligible(body, stream) {
-		invoke()
-		return
-	}
-	h.smartRouteInvoke(c, key, body, model, invoke)
+	h.smartRouteInvokeCandidates(c, h.smartRouteCandidates(ctx, key, model, ownerID), body, model, ownerID != 0, invoke)
 }
 
 // ChatCompletionsWithSmartRouting is the generic-platform route entry point.

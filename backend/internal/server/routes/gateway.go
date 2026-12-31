@@ -644,12 +644,24 @@ func dispatchOpenAICompatibleGateway(c *gin.Context, openAIHandler, genericHandl
 	genericHandler(c)
 }
 
+const smartRouteCompositeStepKey = "__smart_route_composite_step"
+
 // dispatchOpenAICompatibleGatewayWithSmartRouting applies API-key fallback
 // routing before the normal platform dispatcher. Each candidate is then sent
 // through its native OpenAI or generic handler, preserving official behavior.
 func dispatchOpenAICompatibleGatewayWithSmartRouting(c *gin.Context, h *handler.Handlers, openAIHandler, genericHandler gin.HandlerFunc) {
+	step, _ := c.Get(smartRouteCompositeStepKey)
+	applyStep, _ := step.(gin.HandlerFunc)
 	h.Gateway.WithAPIKeySmartRouting(c, func() {
-		dispatchOpenAICompatibleGateway(c, openAIHandler, genericHandler)
+		if applyStep != nil {
+			applyStep(c)
+			if c.Writer.Written() {
+				return
+			}
+		}
+		if !c.IsAborted() {
+			dispatchOpenAICompatibleGateway(c, openAIHandler, genericHandler)
+		}
 	})
 }
 
@@ -687,14 +699,12 @@ func compositeTargetPlatformMiddleware(
 	if len(videoReadEnabled) > 0 {
 		isVideoReadEnabled = videoReadEnabled[0]
 	}
-	return func(c *gin.Context) {
+	applyStep := func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
 		if !ok || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
-			c.Next()
 			return
 		}
 		if c.Request == nil || c.Request.Method == http.MethodGet || isStagedVideoFilesRoute(c.FullPath()) {
-			c.Next()
 			return
 		}
 
@@ -730,13 +740,15 @@ func compositeTargetPlatformMiddleware(
 				if !compositeRouteResolutionRequired(c.Request.URL.Path) {
 					// 非文本端点（Seedance 任务、媒体等）由 handler 按自身平台语义处理。
 					requestmodel.ResetRequestBody(c.Request, body)
-					c.Next()
 					return
 				}
 				// 文本端点的模型既无显式路由、也无账号映射/候选池可归入具体平台：
 				// 继续放行只会落到通用网关并按通用协议报错。对 composite 在入口明确
 				// 以请求错误拒绝（带模型名与原因），信封按入站 endpoint 协议选择。
-				writeCompositeRouteAdmissionError(c, http.StatusBadRequest, fmt.Sprintf("Model %q cannot be resolved to any platform in this composite group (%s)", model, decision.Reason))
+				message := fmt.Sprintf("Model %q cannot be resolved to any platform in this composite group (%s)", model, decision.Reason)
+				if !handler.RejectUnresolvedSmartRouteModel(c, message) {
+					writeCompositeRouteAdmissionError(c, http.StatusBadRequest, message)
+				}
 				return
 			}
 			if isCompositePoolResponsesContinuation(c, decision, body) {
@@ -782,7 +794,18 @@ func compositeTargetPlatformMiddleware(
 			}
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
-		c.Next()
+	}
+	return func(c *gin.Context) {
+		// 智能路由须保留客户端原始模型，并在每次选定分组后独立解析平台和改写模型。
+		// 即使主组不是 composite，备用组也可能是；单次分发的媒体等请求仍会执行此步骤。
+		if handler.APIKeySmartRouteEnabled(c) {
+			c.Set(smartRouteCompositeStepKey, gin.HandlerFunc(applyStep))
+		} else {
+			applyStep(c)
+		}
+		if !c.IsAborted() {
+			c.Next()
+		}
 	}
 }
 
