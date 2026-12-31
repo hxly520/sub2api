@@ -1,7 +1,7 @@
 # 52Token 发布与人工切换
 
-- 官方源：Wei-Shaw/sub2api；私有代码及镜像：hxly520/sub2api。当前候选 0.2.32-52t.2；分支或 PR 不会变更生产镜像。
-- 每次明确记录官方 Tag 和提交；升级说明只列 [二开清单](PRIVATE_CUSTOMIZATION_CN.md) 的现行功能和本次实际变更。以下以官方 v0.2.32 为例，提交前检查核心数据库与官方一致：
+- 官方源：Wei-Shaw/sub2api；私有代码及镜像：hxly520/sub2api。当前候选 0.2.34-52t.1；分支或 PR 不会变更生产镜像。
+- 每次明确记录官方 Tag 和提交；升级说明只列 [二开清单](PRIVATE_CUSTOMIZATION_CN.md) 的现行功能和本次实际变更。本次基线为官方 v0.2.34，提交前检查核心数据库与官方一致：
 
       git diff --exit-code v0.2.32 -- backend/migrations backend/ent backend/internal/repository/migrations_runner.go
       git diff --check v0.2.32
@@ -14,4 +14,4 @@
 
 ### 存量环境的一次性上线检查
 
-从旧生产版本首次切换到 0.2.32-52t.2 时，先查阅 [数据库预检与历史归档手册](DATABASE_RETIREMENT_CN.md)，按常规审批流程验证备份恢复、账务和隔离状态。这是一份一次性运维说明，不并入后续功能升级清单；数据库归档另行审批。
+从旧生产版本首次切换到 0.2.32-52t.2 时（本次升级不重复执行），先查阅 [数据库预检与历史归档手册](DATABASE_RETIREMENT_CN.md)，按常规审批流程验证备份恢复、账务和隔离状态。这是一份一次性运维说明，不并入后续功能升级清单；数据库归档另行审批。
