@@ -1,6 +1,6 @@
 # 52Token 发布与人工切换
 
-- 官方源：Wei-Shaw/sub2api；私有代码及镜像：hxly520/sub2api。当前发布候选 0.2.34-52t.2（新增 API Key 智能路由）；分支或 PR 不会变更生产镜像。
+- 官方源：Wei-Shaw/sub2api；私有代码及镜像：hxly520/sub2api。当前发布候选 0.2.34-52t.3（新增 API Key 智能路由并修正空备用组持久化）；分支或 PR 不会变更生产镜像。
 - 每次明确记录官方 Tag 和提交；升级说明只列 [二开清单](PRIVATE_CUSTOMIZATION_CN.md) 的现行功能和本次实际变更。本次基线为官方 v0.2.34（`upstream-v0.2.34`）。本次唯一有意新增的数据库结构是 API Key 有序备用组字段及迁移 256；检查其余 schema/迁移改动与官方更新基线一致：
 
       git merge-base --is-ancestor upstream-v0.2.34 HEAD
