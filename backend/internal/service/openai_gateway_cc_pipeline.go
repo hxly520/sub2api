@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -306,6 +307,10 @@ type ccStreamScanState struct {
 	FirstTokenMs *int
 	// SawDone 表示上游发出了 [DONE] 哨兵。
 	SawDone bool
+	// A malformed delta or an HTTP-200 error frame must never be finalized
+	// as a successful Responses tool call. Continue draining for real usage.
+	InvalidChunk bool
+	SawChoice    bool
 	// Err 为 scanner 读错误或读间隔超时 errAnthropicNativeStreamIdle（客户端
 	// context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
@@ -326,6 +331,18 @@ func (s *OpenAIGatewayService) scanCCStream(
 	logPrefix string,
 	requestID string,
 	startTime time.Time,
+	emit func(*apicompat.ChatCompletionsChunk),
+) ccStreamScanState {
+	return s.scanCCStreamWithPrefix(c, resp, account, upstreamModel, logPrefix, requestID, startTime, nil, emit)
+}
+
+func (s *OpenAIGatewayService) scanCCStreamWithPrefix(
+	c *gin.Context,
+	resp *http.Response,
+	account *Account,
+	upstreamModel, logPrefix, requestID string,
+	startTime time.Time,
+	prefix *responsesChatToolPrefix,
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
 	var st ccStreamScanState
@@ -356,17 +373,35 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 		MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)
 
-		if u := extractCCStreamUsage(payload); u != nil {
-			st.Usage = *u
-		}
-
 		var chunk apicompat.ChatCompletionsChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			st.InvalidChunk = true
 			logger.L().Warn(logPrefix+": failed to parse chat stream chunk",
-				zap.Error(err),
 				zap.String("request_id", requestID),
 			)
-			return false
+			// A wrong-typed delta can share a valid frame with the only
+			// usage record. Decode it independently without trusting partial
+			// JSON or attempting to render any of the broken choices.
+			var metering struct {
+				Usage *apicompat.ChatUsage `json:"usage"`
+			}
+			if json.Unmarshal([]byte(payload), &metering) != nil || metering.Usage == nil {
+				return false
+			}
+			chunk = apicompat.ChatCompletionsChunk{Usage: metering.Usage}
+		}
+		if u := extractCCStreamUsage(payload); u != nil {
+			if !openAIUsageHasTokens(u) && openAIUsageHasTokens(&st.Usage) {
+				chunk.Usage = nil // ignore an empty trailing placeholder
+			} else {
+				st.Usage = *u
+			}
+		}
+		if len(chunk.Choices) != 0 {
+			st.SawChoice = true
+		}
+		if strings.Contains(payload, `"error"`) && gjson.Get(payload, "error").Type != gjson.Null {
+			st.InvalidChunk = true
 		}
 		if st.FirstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && chatChunkStartsResponsesOutput(&chunk) {
 			ms := int(time.Since(startTime).Milliseconds())
@@ -379,7 +414,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 	// 读间隔上限：上游返回 200 后挂住 SSE（不发数据也不断连）时结束读取，
 	// 与原生 Responses / Chat 流路径共用 gateway.stream_data_interval_timeout。
 	streamInterval := anthropicNativeStreamInterval(s.cfg)
-	if streamInterval <= 0 {
+	if streamInterval <= 0 && prefix == nil {
 		for scanner.Scan() {
 			if handleLine(scanner.Text()) {
 				break
@@ -390,7 +425,13 @@ func (s *OpenAIGatewayService) scanCCStream(
 		pump := newAnthropicNativeLinePump(scanner, streamInterval, s.cfg)
 		defer pump.stop()
 		for {
-			line, rerr := pump.next()
+			// Reuse the pump's interruptible read; a prefix timeout flushes
+			// on this goroutine and never resets the upstream idle deadline.
+			line, rerr := pump.nextOrClientGone(prefix.deadline())
+			if errors.Is(rerr, errAnthropicNativeClientGone) {
+				prefix.finish(true)
+				continue
+			}
 			if rerr != nil {
 				if !errors.Is(rerr, io.EOF) {
 					st.Err = rerr

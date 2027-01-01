@@ -135,6 +135,7 @@
             {{ row.group.name }}
           </span>
           <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+          <slot name="group-actions" :row="row" />
         </template>
 
         <template #cell-stream="{ row }">

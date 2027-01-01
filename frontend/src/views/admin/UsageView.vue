@@ -134,7 +134,11 @@
             @sort="handleSort"
             @userClick="handleUserClick"
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
-          />
+          >
+            <template #group-actions="{ row }">
+              <UsageRouteAudit v-if="row.api_key_id > 0 && !row.image_count" :key="row.id" :row="row" />
+            </template>
+          </UsageTable>
           <Pagination
             v-if="pagination.total > 0"
             :page="pagination.page"
@@ -206,6 +210,7 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; impo
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
+import UsageRouteAudit from '@/components/admin/usage/UsageRouteAudit.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'

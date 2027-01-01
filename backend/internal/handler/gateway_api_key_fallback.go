@@ -39,6 +39,7 @@ const smartRouteCooldown = 10 * time.Second
 const smartRouteHealthMaxEntries = 4096
 
 const smartRouteUsageSubmittedContextKey = "__smart_route_usage_submitted"
+const smartRouteUnresolvedKey = "__smart_route_unresolved"
 
 func smartRouteKey(groupID int64, model string) string {
 	return strings.Join([]string{strconv.FormatInt(groupID, 10), strings.ToLower(strings.TrimSpace(model))}, "\x00")
@@ -60,6 +61,13 @@ func smartRouteAllow(groupID int64, model string) bool {
 // actually about to be invoked. Reserving during candidate enumeration leaves
 // unattempted fallback groups permanently marked as probing.
 func smartRouteAcquire(groupID int64, model string, probe *bool) bool {
+	ok, _ := smartRouteTryAcquire(groupID, model, probe)
+	return ok
+}
+
+// An in-flight probe is not another outage. Its result will decide recovery;
+// other requests must not extend a group's cooldown while that probe runs.
+func smartRouteTryAcquire(groupID int64, model string, probe *bool) (ok, busy bool) {
 	*probe = false
 	now := time.Now()
 	key := smartRouteKey(groupID, model)
@@ -67,16 +75,16 @@ func smartRouteAcquire(groupID int64, model string, probe *bool) bool {
 	defer smartRouteHealth.Unlock()
 	e, exists := smartRouteHealth.entries[key]
 	if !exists {
-		return true
+		return true, false
 	}
 	if e.probing || (!e.until.IsZero() && now.Before(e.until)) {
-		return false
+		return false, e.probing
 	}
 	*probe = true
 	e.probing = true
 	e.updated = now
 	smartRouteHealth.entries[key] = e
-	return true
+	return true, false
 }
 
 func smartRouteSuccess(groupID int64, model string) {
@@ -87,6 +95,10 @@ func smartRouteSuccess(groupID int64, model string) {
 }
 
 func smartRouteFailure(groupID int64, model string) {
+	smartRouteFailureWithDelay(groupID, model, 0)
+}
+
+func smartRouteFailureWithDelay(groupID int64, model string, retryAfter time.Duration) {
 	key := smartRouteKey(groupID, model)
 	now := time.Now()
 	smartRouteHealth.Lock()
@@ -117,13 +129,17 @@ func smartRouteFailure(groupID int64, model string) {
 	cooldown := smartRouteCooldown
 	if prev, ok := smartRouteHealth.entries[key]; ok {
 		if now.Before(prev.until) {
+			if now.Add(retryAfter).After(prev.until) {
+				prev.until = now.Add(retryAfter)
+				smartRouteHealth.entries[key] = prev
+			}
 			return
 		}
 		if prev.probing {
 			cooldown = min(6*smartRouteCooldown, max(smartRouteCooldown, 2*prev.cooldown))
 		}
 	}
-	smartRouteHealth.entries[key] = smartRouteHealthEntry{until: now.Add(cooldown), updated: now, cooldown: cooldown}
+	smartRouteHealth.entries[key] = smartRouteHealthEntry{until: now.Add(max(cooldown, retryAfter)), updated: now, cooldown: cooldown}
 }
 
 // smartRouteNeutral releases a half-open probe without declaring the group
@@ -147,7 +163,13 @@ func smartRouteHasMedia(value gjson.Result, depth int) bool {
 	found := false
 	value.ForEach(func(k, v gjson.Result) bool {
 		switch strings.ToLower(k.Str) {
-		case "image_url", "image_urls", "reference_image_urls", "audio_url", "input_audio", "input_image", "reference_videos", "video_url", "video_read", "audio", "modalities", "compaction_trigger":
+		case "parameters", "input_schema", "schema":
+			// User-defined tool/structured output properties do not carry media.
+			return true
+		case "modalities":
+			modalities := v.Array()
+			found = !v.IsArray() || len(modalities) != 1 || modalities[0].Str != "text"
+		case "image_url", "image_urls", "reference_image_urls", "audio_url", "input_audio", "input_image", "reference_videos", "video_url", "video_read", "audio", "compaction_trigger":
 			found = true
 		case "type", "name":
 			if v.Type == gjson.String {
@@ -170,10 +192,10 @@ func smartRouteRequestEligible(body []byte) bool {
 		return false
 	}
 	model := gjson.GetBytes(body, "model")
-	if model.Type != gjson.String || len(model.Str) > 512 || strings.TrimSpace(model.Str) == "" || service.IsImageGenerationSafetyModel(model.Str) || service.IsExplicitImageGenerationIntentValidated("/v1/responses", model.Str, body) {
+	if model.Type != gjson.String || !smartRouteTextModel(model.Str) || service.IsExplicitImageGenerationIntentValidated("/v1/responses", model.Str, body) {
 		return false
 	}
-	if gjson.GetBytes(body, "conversation").Exists() || gjson.GetBytes(body, "background").Bool() {
+	if gjson.GetBytes(body, "conversation").Type != gjson.Null || gjson.GetBytes(body, "background").Bool() {
 		return false
 	}
 	return !smartRouteHasMedia(gjson.ParseBytes(body), 0)
@@ -199,7 +221,7 @@ func smartRouteCloneKey(key *service.APIKey, group *service.Group) *service.APIK
 }
 
 // Query candidates on demand. A healthy primary needs no fallback lookups.
-func (h *GatewayHandler) smartRouteCandidates(ctx context.Context, key *service.APIKey, model string, ownerID int64) iter.Seq[*service.APIKey] {
+func (h *GatewayHandler) smartRouteCandidates(ctx context.Context, key *service.APIKey, model string, ownerID int64, path string) iter.Seq[*service.APIKey] {
 	return func(yield func(*service.APIKey) bool) {
 		if h == nil || h.gatewayService == nil || key == nil || key.User == nil {
 			return
@@ -216,7 +238,7 @@ func (h *GatewayHandler) smartRouteCandidates(ctx context.Context, key *service.
 			if ownerID != 0 && id != ownerID {
 				continue
 			}
-			if ownerID == 0 && !smartRouteAllow(id, model) {
+			if i != 0 && ownerID == 0 && !smartRouteAllow(id, smartRouteHealthModel(path, model)) {
 				continue
 			}
 			group, err := h.gatewayService.ResolveGroupByID(ctx, id)
@@ -227,6 +249,9 @@ func (h *GatewayHandler) smartRouteCandidates(ctx context.Context, key *service.
 				continue
 			}
 			if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
+				if i == 0 {
+					return
+				}
 				continue
 			}
 			if !yield(smartRouteCloneKey(key, group)) {
@@ -326,7 +351,8 @@ func (w *smartRouteWriter) confirmOutput(chunk string) {
 	if w.status != http.StatusOK || !strings.Contains(chunk, "data:") {
 		return
 	}
-	if strings.Contains(chunk, "\"choices\"") || strings.Contains(chunk, "response.output_text.delta") || strings.Contains(chunk, "response.function_call_arguments.delta") {
+	if strings.Contains(chunk, "\"choices\"") || strings.Contains(chunk, "response.output_text.delta") || strings.Contains(chunk, "response.function_call_arguments.delta") ||
+		strings.Contains(chunk, "content_block_delta") || strings.Contains(chunk, "\"candidates\"") {
 		w.onOutput()
 		w.onOutput = nil
 	}
@@ -356,7 +382,7 @@ func smartRoutePathEligible(method, path string) bool {
 	default:
 		// In particular, do not replay /responses/* subpaths (compact, input
 		// tokens, or future stateful operations) or Codex-direct routes.
-		return false
+		return smartRouteProtocolPathEligible(path)
 	}
 }
 
@@ -371,7 +397,8 @@ func RejectUnresolvedSmartRouteModel(c *gin.Context, message string) bool {
 		return false
 	}
 	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-	c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "code": "model_not_found", "message": message}})
+	c.Set(smartRouteUnresolvedKey, true)
+	smartRouteProtocolError(c, http.StatusBadRequest, "invalid_request_error", "model_not_found", message)
 	return true
 }
 
@@ -384,7 +411,7 @@ func APIKeySmartRouteEnabled(c *gin.Context) bool {
 	key, ok := middleware2.GetAPIKeyFromContext(c)
 	return ok && key != nil && key.GroupID != nil && key.Group != nil && key.Group.ID == *key.GroupID &&
 		key.Group.SubscriptionType == domain.SubscriptionTypeStandard && key.Group.IsActive() &&
-		key.User != nil && key.User.CanBindGroup(*key.GroupID, key.Group.IsExclusive) && len(key.FallbackGroupIDs) > 0 && len(key.FallbackGroupIDs) <= 4
+		key.User != nil && key.User.CanBindGroup(*key.GroupID, key.Group.IsExclusive) && len(key.FallbackGroupIDs) > 0 && len(key.FallbackGroupIDs) <= 4 && smartRouteProtocolPrimaryAllowed(c, key)
 }
 
 func (h *GatewayHandler) smartRouteInvokeCandidates(c *gin.Context, candidates iter.Seq[*service.APIKey], body []byte, model string, pinned bool, invoke func()) {
@@ -392,6 +419,12 @@ func (h *GatewayHandler) smartRouteInvokeCandidates(c *gin.Context, candidates i
 	baseKeys := cloneGinKeys(c.Keys)
 	baseErrors := append(c.Errors[:0:0], c.Errors...)
 	baseCtx := service.WithSmartRouteRPM(originalRequest.Context())
+	model = smartRouteHealthModel(originalRequest.URL.Path, model)
+	session := &smartRouteSession{modelKey: model, pinned: pinned, stateless: !pinned && smartRouteIsPlainGeneration(body), attempted: make(map[int64]struct{})}
+	if key, ok := middleware2.GetAPIKeyFromContext(c); ok && key != nil && key.GroupID != nil {
+		session.primaryID = *key.GroupID
+	}
+	defer session.releaseProbe()
 	var probeID int64
 	var isProbe bool
 	var last *smartRouteWriter
@@ -410,10 +443,13 @@ func (h *GatewayHandler) smartRouteInvokeCandidates(c *gin.Context, candidates i
 		if baseCtx.Err() != nil || c.IsAborted() || realWriter.Written() {
 			return
 		}
-		if candidate == nil || candidate.GroupID == nil {
+		if candidate == nil || candidate.GroupID == nil || !smartRouteProtocolCandidateAllowed(c, candidate) {
 			continue
 		}
 		id := *candidate.GroupID
+		if !session.hasBudget() {
+			break
+		}
 		if !pinned {
 			if !smartRouteAcquire(id, model, &isProbe) {
 				continue
@@ -422,6 +458,10 @@ func (h *GatewayHandler) smartRouteInvokeCandidates(c *gin.Context, candidates i
 		}
 		c.Keys, c.Errors = cloneGinKeys(baseKeys), nil
 		c.Set(string(middleware2.ContextKeyAPIKey), candidate)
+		session.current = candidate
+		session.skippedCooling, session.probeBusy = false, false
+		session.exhausted, session.poolLimited, session.selectionBlocked = false, false, false
+		c.Set(smartRouteSessionKey, session)
 		c.Set(smartRouteUsageSubmittedContextKey, false)
 		candidateCtx := service.WithoutCompositeRouteContext(baseCtx)
 		if candidate.Group != nil {
@@ -434,30 +474,51 @@ func (h *GatewayHandler) smartRouteInvokeCandidates(c *gin.Context, candidates i
 		req.Body = pkghttputil.NewPrereadBody(body)
 		last = newSmartRouteWriter(realWriter)
 		if isProbe {
-			last.onOutput = func() { smartRouteSuccess(id, model); isProbe = false }
+			last.onOutput = func() {
+				session.confirmAccount()
+				smartRouteSuccess(id, model)
+				isProbe = false
+			}
 		}
 		c.Request, c.Writer = req, last
 		invoke()
 		if !last.Written() && last.status == http.StatusOK && baseCtx.Err() == nil {
-			c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"type": "upstream_error", "message": "Upstream returned no response"}})
+			smartRouteProtocolError(c, http.StatusBadGateway, "upstream_error", "", "Upstream returned no response")
 		}
-		if pinned {
+		if session.pinned {
 			last.WriteHeaderNow()
 			return
 		}
 		_, streamFailed := service.GetOpsStreamError(c)
-		maySwitch := !last.committed && !realWriter.Written() && !c.IsAborted() && baseCtx.Err() == nil &&
+		maySwitch := !session.policyDenied && !last.committed && !realWriter.Written() && !c.IsAborted() && baseCtx.Err() == nil &&
 			!c.GetBool(cyberPolicyRecordedKey) && service.GetOpsCyberPolicy(c) == nil && service.GetOpsOpenAISafety(c) == nil &&
 			smartRouteCanReplay(c, last.status, last.body.Bytes())
 		switch {
-		case maySwitch || smartRouteShouldCool(c, last.status, last.body.Bytes()):
-			smartRouteFailure(id, model)
+		case !session.policyDenied && !session.probeBusy && (smartRouteGuard(c) == nil || session.exhausted) && smartRouteShouldCool(c, last.status, last.body.Bytes()):
+			var retryAfter time.Duration
+			if session.poolLimited {
+				if seconds, err := strconv.Atoi(last.Header().Get("Retry-After")); err == nil && seconds > 0 {
+					retryAfter = time.Duration(min(seconds, 86400)) * time.Second
+				}
+			}
+			smartRouteFailureWithDelay(id, model, retryAfter)
 		case isProbe && !streamFailed && baseCtx.Err() == nil && smartRouteAttemptSucceeded(last.status, last.Written()):
 			smartRouteSuccess(id, model)
 		case isProbe:
 			smartRouteNeutral(id, model)
 		}
 		probeID = 0
+		session.releaseProbe()
+		switch {
+		case !session.hasBudget() && last.status >= 400:
+			session.groupDecision(c, "budget_exhausted", last.status)
+		case maySwitch:
+			session.groupDecision(c, "try_next_group", last.status)
+		case last.status >= 400 || streamFailed:
+			session.groupDecision(c, "stopped", last.status)
+		case session.attempts > 1 || !session.firstFailure.IsZero():
+			session.groupDecision(c, "served", last.status)
+		}
 		if !maySwitch {
 			break
 		}
@@ -466,7 +527,7 @@ func (h *GatewayHandler) smartRouteInvokeCandidates(c *gin.Context, candidates i
 		last.WriteHeaderNow()
 	} else if baseCtx.Err() == nil && !realWriter.Written() {
 		c.Header("Retry-After", "1")
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "message": "No configured route is currently available; retry shortly"}})
+		smartRouteProtocolError(c, http.StatusServiceUnavailable, "server_error", "", "No configured route is currently available; retry shortly")
 	}
 }
 
@@ -497,7 +558,7 @@ func (h *GatewayHandler) WithAPIKeySmartRouting(c *gin.Context, invoke func()) {
 		return
 	}
 	key, _ := middleware2.GetAPIKeyFromContext(c)
-	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	body, err := h.readSmartRouteBody(c)
 	if err != nil {
 		const component = "gateway.smart_route"
 		if !middleware2.RejectRequestBodyReadError(c, component, err) {
@@ -506,6 +567,9 @@ func (h *GatewayHandler) WithAPIKeySmartRouting(c *gin.Context, invoke func()) {
 		return
 	}
 	c.Request.Body = pkghttputil.NewPrereadBody(body)
+	if h.withSmartRouteProtocol(c, key, body, invoke) {
+		return
+	}
 	if _, valid := parseOpenAICompatibleStream(body); !valid || !smartRouteRequestEligible(body) {
 		invoke()
 		return
@@ -520,7 +584,7 @@ func (h *GatewayHandler) WithAPIKeySmartRouting(c *gin.Context, invoke func()) {
 		}
 		ownerID, err = h.smartRouteOwner(ctx, key, prev.Str)
 		if err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"type": "server_error", "message": "Unable to verify response ownership; retry shortly"}})
+			smartRouteProtocolError(c, http.StatusServiceUnavailable, "server_error", "", "Unable to verify response ownership; retry shortly")
 			return
 		}
 		if ownerID == 0 {
@@ -530,7 +594,11 @@ func (h *GatewayHandler) WithAPIKeySmartRouting(c *gin.Context, invoke func()) {
 			return
 		}
 	}
-	h.smartRouteInvokeCandidates(c, h.smartRouteCandidates(ctx, key, model, ownerID), body, model, ownerID != 0, invoke)
+	if ownerID == 0 && strings.TrimSpace(c.GetHeader("X-Codex-Turn-State")) != "" {
+		invoke()
+		return
+	}
+	h.smartRouteInvokeCandidates(c, h.smartRouteCandidates(ctx, key, model, ownerID, c.Request.URL.Path), body, model, ownerID != 0, invoke)
 }
 
 // ChatCompletionsWithSmartRouting is the generic-platform route entry point.

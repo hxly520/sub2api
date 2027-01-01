@@ -707,6 +707,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	)
 	candidates := make([]*Account, 0, len(accounts))
 	channelRestrictedCount := 0
+	profitDeniedCount := 0
 	for i := range accounts {
 		acc := &accounts[i]
 		if isExcluded(acc.ID) {
@@ -719,6 +720,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 			continue
 		}
 		if !s.isGatewayAccountProfitEligible(ctx, acc) {
+			profitDeniedCount++
 			continue
 		}
 		if !s.gatewaySchedulingPlatformMatchesAccount(ctx, acc, platform, useMixed) {
@@ -758,7 +760,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 				"total_accounts", len(accounts))
 			return nil, newChannelModelRestrictedError(requestedModel)
 		}
-		return nil, ErrNoAvailableAccounts
+		return nil, smartRoutePoolError(ctx, ErrNoAvailableAccounts, len(accounts), profitDeniedCount)
 	}
 
 	accountLoads := make([]AccountWithConcurrency, 0, len(candidates))
@@ -1007,7 +1009,9 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 			return group, &currentID, nil
 		}
 
-		if group.FallbackGroupID == nil {
+		// A smart-route attempt is scoped to one admitted and billed group. Do
+		// not silently substitute a different group below its platform gates.
+		if group.FallbackGroupID == nil || isSmartRouteRequest(ctx) {
 			return nil, nil, ErrClaudeCodeOnly
 		}
 		currentID = *group.FallbackGroupID
@@ -2360,10 +2364,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 			return nil, newChannelModelRestrictedError(requestedModel)
 		}
 		stats := s.logDetailedSelectionFailure(ctx, groupID, sessionHash, requestedModel, platform, accounts, excludedIDs, false)
-		if requestedModel != "" {
-			return nil, fmt.Errorf("%w supporting model: %s (%s)", ErrNoAvailableAccounts, requestedModel, summarizeSelectionFailureStats(stats))
-		}
-		return nil, ErrNoAvailableAccounts
+		return nil, stats.emptyPoolError(ctx, requestedModel)
 	}
 
 	// 4. 建立粘性绑定
@@ -2642,10 +2643,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 			return nil, newChannelModelRestrictedError(requestedModel)
 		}
 		stats := s.logDetailedSelectionFailure(ctx, groupID, sessionHash, requestedModel, nativePlatform, accounts, excludedIDs, true)
-		if requestedModel != "" {
-			return nil, fmt.Errorf("%w supporting model: %s (%s)", ErrNoAvailableAccounts, requestedModel, summarizeSelectionFailureStats(stats))
-		}
-		return nil, ErrNoAvailableAccounts
+		return nil, stats.emptyPoolError(ctx, requestedModel)
 	}
 
 	// 4. 建立粘性绑定

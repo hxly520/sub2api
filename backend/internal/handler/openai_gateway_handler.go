@@ -810,13 +810,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			filteredSelections++
 		}
 		reqLog.Debug("openai.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
+		if !smartRouteWithinBudget(c) {
+			smartRouteBudgetError(c)
+			return
+		}
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			selectionCtx,
 			apiKey.GroupID,
 			previousResponseID,
 			sessionHash,
 			forwardModel,
-			failedAccountIDs,
+			smartRouteExclusions(c, failedAccountIDs),
 			requiredTransport,
 			requiredCapability,
 			requireCompact,
@@ -825,6 +829,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			requestPlatform,
 		)
 		if err != nil {
+			if smartRouteSelectionFailed(c, err) {
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
 				return
@@ -941,6 +948,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if !smartRouteAcquireAccount(c, account.ID) {
+			releaseCompositePoolSelection(selection)
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		if videoRead && (!h.gatewayService.IsCodexVideoReadBridgeEnabled(selectionCtx, account, apiKey) || h.gatewayService.IsOpenAIOAuthRoutedToPlugin(account)) {
 			failedAccountIDs[account.ID] = struct{}{}
 			if selection.ReleaseFunc != nil {
@@ -1038,6 +1050,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				c.Request.Context(), h.billingCacheService, h.gatewayService, apiKey, subscription, account, reqModel, requireCompact)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
+				smartRoutePolicyDenied(c)
 				releaseCompositePoolSelection(selection)
 				// streaming-aware writer：并发排队心跳可能已开始流，终止时不能拼 JSON。
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
@@ -1069,8 +1082,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 
+		if !smartRouteProtocolTextAccount(c, account, reqModel, forwardModel, attemptPolicy.Mapping.MappedModel) {
+			releaseCompositePoolSelection(selection)
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
+			smartRoutePolicyDenied(c)
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
 			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
@@ -1084,6 +1103,20 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			continue
 		}
 		if slotResult != openAISlotAcquireOK {
+			return
+		}
+		if selection.Account != account && !smartRouteProtocolTextAccount(c, selection.Account, reqModel, forwardModel, attemptPolicy.Mapping.MappedModel) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
+		if !smartRouteWithinBudget(c) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			smartRouteBudgetError(c)
 			return
 		}
 
@@ -1138,7 +1171,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
 			}
-			guard := smartRouteBeginForward(c)
+			guard := smartRouteBeginForward(c, account.ID)
 			res, forwardErr := h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 			guard.finish(c, forwardErr, res != nil)
 			return res, forwardErr
@@ -1756,13 +1789,17 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			currentRoutingModel = effectiveMappedModel
 		}
 		reqLog.Debug("openai_messages.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
+		if !smartRouteWithinBudget(c) {
+			smartRouteBudgetError(c)
+			return
+		}
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			selectionCtx,
 			apiKey.GroupID,
 			"", // no previous_response_id
 			sessionHash,
 			currentRoutingModel,
-			failedAccountIDs,
+			smartRouteExclusions(c, failedAccountIDs),
 			service.OpenAIUpstreamTransportAny,
 			service.OpenAIEndpointCapabilityChatCompletions,
 			false,
@@ -1771,6 +1808,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			requestPlatform,
 		)
 		if err != nil {
+			if smartRouteSelectionFailed(c, err) {
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("openai_messages.account_select_aborted_client_disconnected", zap.Error(err))
 				return
@@ -1782,6 +1822,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			if len(failedAccountIDs) == 0 {
 				if err != nil {
 					cls := classifyOpenAICompatibleNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel, err)
+					if smartRouteSessionFor(c) != nil {
+						cls = classifySelectionFailureError(err, cls)
+						cls.applyRetryAfter(c)
+					}
 					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -1819,6 +1863,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if !smartRouteAcquireAccount(c, account.ID) {
+			releaseCompositePoolSelection(selection)
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 			return
 		}
@@ -1841,6 +1890,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				c.Request.Context(), h.billingCacheService, h.gatewayService, apiKey, subscription, account, reqModel, false)
 			isPoolAttemptMsg = true
 			if attemptPolicyMsg.Failure.denied() {
+				smartRoutePolicyDenied(c)
 				releaseCompositePoolSelection(selection)
 				if attemptPolicyMsg.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
@@ -1874,8 +1924,15 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			poolMessagesBody = policyBody
 		}
 
+		if smartRouteSessionFor(c) != nil && !smartRouteProtocolTextAccount(c, account, reqModel, currentRoutingModel, attemptPolicyMsg.Mapping.MappedModel,
+			service.NormalizeOpenAICompatRequestedModel(openAIChannelForwardModel(attemptPolicyMsg.Mapping, reqModel))) {
+			releaseCompositePoolSelection(selection)
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
+			smartRoutePolicyDenied(c)
 			// 利润终检否决：排除该账号重新选号，全池耗尽由下一轮选号报错；
 			// 否决次数达上限则直接终止，避免排队抢槽后才终检的延迟放大。
 			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
@@ -1899,6 +1956,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			forwardBody = openAIModelMappedBody(poolMessagesBody, attemptPolicyMsg.Mapping.Mapped, attemptPolicyMsg.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		if !smartRouteWithinBudget(c) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			smartRouteBudgetError(c)
+			return
+		}
+		guard := smartRouteBeginForward(c, account.ID)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1914,6 +1979,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			forwardCtx = compositePoolReasoningEffortContext(forwardCtx, c, apiKey, account, body, true)
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
+		guard.finish(c, err, result != nil)
 		var cyberBlockBodyMsg []byte
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyMsg = body
@@ -1943,6 +2009,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			if res == nil {
 				return
 			}
+			c.Set(smartRouteUsageSubmittedContextKey, true)
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")
 			clientIP := ip.GetClientIP(c)
@@ -1996,8 +2063,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					zap.Error(err),
 				)
 			} else {
-				var failoverErr *service.UpstreamFailoverError
-				if errors.As(err, &failoverErr) {
+				if failoverErr := smartRouteHandlerFailover(c, err, result != nil); failoverErr != nil {
 					if failoverClientGone(c) {
 						reqLog.Info("openai_messages.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),

@@ -935,6 +935,9 @@ func WithSmartRouteRPM(ctx context.Context) context.Context {
 	return context.WithValue(ctx, smartRouteRPMKey{}, &smartRouteRPM{})
 }
 
+// InSmartRoute reports whether the handler owns cross-group retry decisions.
+func InSmartRoute(ctx context.Context) bool { return isSmartRouteRequest(ctx) }
+
 // isSmartRouteRequest recognizes the request scope, even when RPM limits are disabled.
 func isSmartRouteRequest(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(smartRouteRPMKey{}) != nil

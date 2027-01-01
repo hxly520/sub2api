@@ -236,8 +236,15 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				selectCtx = maskedCtx
 			}
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, selectionSessionHash, schedReqModel, fs.FailedAccountIDs, "", int64(0))
+		if !smartRouteWithinBudget(c) {
+			smartRouteBudgetError(c)
+			return
+		}
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, selectionSessionHash, schedReqModel, smartRouteExclusions(c, fs.FailedAccountIDs), "", int64(0))
 		if err != nil {
+			if smartRouteSelectionFailed(c, err) {
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("gateway.cc.account_select_aborted_client_disconnected", zap.Error(err))
 				return
@@ -294,6 +301,12 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if !smartRouteAcquireAccount(c, account.ID) {
+			releaseCompositePoolSelection(selection)
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+			fs.FailedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		stickyGuard.RecordSelection(schedAPIKey.GroupID, selection)
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
@@ -338,6 +351,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				c.Request.Context(), h.billingCacheService, h.openAIGatewayService, apiKey, schedAPIKey, subscription, account, reqModel, false)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
+				smartRoutePolicyDenied(c)
 				releaseCompositePoolSelection(selection)
 				// 选号链可能已为该账号注册会话槽（键与选号一致）：排除前释放
 				//（镜像 Messages 池分支）。
@@ -367,6 +381,12 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 
+		if !smartRouteProtocolTextAccount(c, account, reqModel, schedReqModel, attemptPolicy.Mapping.MappedModel) {
+			releaseCompositePoolSelection(selection)
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+			fs.FailedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		// 4. Acquire account concurrency slot
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
@@ -393,6 +413,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
+			smartRoutePolicyDenied(c)
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -402,6 +423,14 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				h.chatCompletionsStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
 				return
 			}
+			continue
+		}
+		if latest != account && !smartRouteProtocolTextAccount(c, latest, reqModel, schedReqModel, attemptPolicy.Mapping.MappedModel) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+			fs.FailedAccountIDs[account.ID] = struct{}{}
 			continue
 		}
 		account = latest
@@ -471,7 +500,15 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
 		attemptCtx = compositePoolReasoningEffortContext(attemptCtx, c, schedAPIKey, account, body, false)
-		guard := smartRouteBeginForward(c)
+		if !smartRouteWithinBudget(c) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+			smartRouteBudgetError(c)
+			return
+		}
+		guard := smartRouteBeginForward(c, account.ID)
 		if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {
 				h.chatCompletionsStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Gemini compatibility service is not configured", streamStarted)

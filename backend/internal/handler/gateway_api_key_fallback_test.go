@@ -20,6 +20,9 @@ import (
 
 func TestSmartRouteRequestEligibility(t *testing.T) {
 	for _, body := range []string{
+		`{"model":"m","modalities":["text"]}`,
+		`{"model":"m","conversation":null}`,
+		`{"model":"m","tools":[{"type":"function","parameters":{"properties":{"image_url":{"type":"string"}}}}]}`,
 		`{"model":"m","messages":[]}`,
 		`{"model":"m","stream":true}`,
 		`{"model":"m","input":"write code for image_url or image_generation"}`,
@@ -243,16 +246,19 @@ func TestSmartRouteOrderedRecoveryDuringLongStream(t *testing.T) {
 			id := *mustAPIKeyFromContext(t, c).GroupID
 			calls = append(calls, id)
 			if slices.Contains(failed, id) {
+				smartRouteFailure(-id, model)
 				markOpsRoutingCapacityLimited(c)
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no accounts"})
 				return
 			}
+			require.True(t, smartRouteAcquireAccount(c, id))
 			c.Writer.Flush()
 			const chunk = `data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
 			_, err := c.Writer.WriteString(chunk)
 			require.NoError(t, err)
 			require.Equal(t, chunk, rec.Body.String(), "first delta must be visible before invoke returns")
 			require.True(t, smartRouteAllow(id, model), "other requests need not wait for this stream to end")
+			require.True(t, smartRouteAllow(-id, model), "the recovered account must be selectable before EOF")
 		})
 		require.Equal(t, http.StatusOK, rec.Code)
 		return calls
@@ -260,8 +266,10 @@ func TestSmartRouteOrderedRecoveryDuringLongStream(t *testing.T) {
 	require.Equal(t, []int64{a, b, d}, run(a, b))
 	require.Equal(t, []int64{d}, run())
 	expireSmartRouteCooldown(t, b, model)
+	expireSmartRouteCooldown(t, -b, model)
 	require.Equal(t, []int64{b}, run())
 	expireSmartRouteCooldown(t, a, model)
+	expireSmartRouteCooldown(t, -a, model)
 	require.Equal(t, []int64{a}, run())
 	require.Equal(t, []int64{a}, run())
 }

@@ -2191,6 +2191,9 @@ func inferStreamFailureStatus(_ *gin.Context, parsed parsedOpsError) int {
 // 正式 key 尚未写入，回退到 middleware 写入的 ops fallback key
 // （含 User/Group/Platform），从而让日志能展示 用户/分组/平台。
 func getOpsAPIKey(c *gin.Context) *service.APIKey {
+	if s := smartRouteSessionFor(c); s != nil && s.current != nil {
+		return s.current
+	}
 	if apiKey, ok := middleware2.GetAPIKeyFromContext(c); ok && apiKey != nil {
 		return apiKey
 	}

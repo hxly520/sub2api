@@ -57,6 +57,10 @@ func TestSmartRouteGuardUpstreamVerdicts(t *testing.T) {
 		replay, cool         bool
 	}{
 		{400, 400, `{"error":{"code":"model_not_found"}}`, true, true},
+		{400, 400, `{"error":{"code":"model_not_found","type":"invalid_request_error"}}`, true, true},
+		{400, 400, `{"error":{"code":"model_not_found","type":"invalid_request_error","status":"PERMISSION_DENIED"}}`, false, false},
+		{400, 400, `{"error":{"code":"model_not_found","type":"invalid_request_error"},"usage":{"total_tokens":1}}`, false, false},
+		{400, 400, `{"error":{"code":"bad_param","type":"invalid_request_error"}}`, false, false},
 		{404, 502, `{"error":{"code":"model_unavailable"}}`, true, true},
 		{422, 422, `{"error":{"type":"unsupported_model"}}`, true, true},
 		{429, 429, `{"error":{"code":"server_is_overloaded"}}`, true, true},
@@ -81,6 +85,59 @@ func TestSmartRouteGuardUpstreamVerdicts(t *testing.T) {
 		body := []byte(`{"error":{"type":"server_error","message":"All available accounts exhausted"}}`)
 		require.Equal(t, tc.replay, smartRouteCanReplay(c, tc.downstream, body), "%+v", tc)
 		require.Equal(t, tc.cool, smartRouteShouldCool(c, tc.downstream, body), "%+v", tc)
+	}
+}
+
+func TestSmartRouteGuardTypedFailuresRespectReplayBarriers(t *testing.T) {
+	for _, cause := range []service.UpstreamFailoverError{
+		{StatusCode: 403, Stage: service.GatewayFailureStageAccountAuth, Scope: service.GatewayFailureScopeAccount, Reason: service.OpenAIUpstreamAccessStateReason},
+		{StatusCode: 400, Stage: service.GatewayFailureStageRequestCompatibility, Scope: service.GatewayFailureScopeRequest, Reason: service.OpenAIResponsesToolsUnsupportedReason},
+	} {
+		for _, tc := range []struct {
+			name string
+			edit func(*service.UpstreamFailoverError)
+		}{
+			{"usage", func(f *service.UpstreamFailoverError) {
+				f.ResponseBody = []byte(`{"error":{"code":"account_disabled"},"usage":{"output_tokens":7}}`)
+			}},
+			{"stream", func(f *service.UpstreamFailoverError) { f.StreamFailedFrame = &service.OpenAIStreamFailedFrame{} }},
+			{"unknown", func(f *service.UpstreamFailoverError) { f.StreamOutcomeUnknown = true }},
+			{"policy", func(f *service.UpstreamFailoverError) {
+				f.ResponseBody = []byte(`{"error":{"status":"PERMISSION_DENIED"}}`)
+			}},
+		} {
+			t.Run(string(cause.Stage)+"/"+tc.name, func(t *testing.T) {
+				c, _ := routeTestSession(t)
+				f := cause
+				tc.edit(&f)
+				smartRouteBeginForward(c, 11).finish(c, &f, false)
+				require.False(t, smartRouteHandlerFailover(c, &f, false).ShouldRetryNextAccount())
+				require.False(t, smartRouteCanReplay(c, 502, nil))
+				require.True(t, smartRouteAllow(-11, "m"))
+			})
+		}
+	}
+}
+
+func TestSmartRouteGuardConsumesCredentialEventBeforeNextRejection(t *testing.T) {
+	for _, kind := range []string{"failover", "credential_failover"} {
+		t.Run(kind, func(t *testing.T) {
+			c, _ := routeTestSession(t)
+			f := &service.UpstreamFailoverError{StatusCode: 403, Stage: service.GatewayFailureStageAccountAuth, Scope: service.GatewayFailureScopeAccount, Reason: service.OpenAIUpstreamAccessStateReason}
+			if kind == "credential_failover" {
+				f.StatusCode = 0 // credential acquisition, no generation HTTP status
+			}
+			events := []*service.OpsUpstreamErrorEvent{{Kind: kind, Stage: string(f.Stage), AccountID: 11, UpstreamStatusCode: f.StatusCode}}
+			c.Set(service.OpsUpstreamErrorsKey, events)
+			smartRouteBeginForward(c, 11).finish(c, f, false)
+			require.True(t, smartRouteHandlerFailover(c, f, false).ShouldRetryNextAccount())
+			f = &service.UpstreamFailoverError{StatusCode: 502}
+			c.Set(service.OpsUpstreamErrorsKey, append(events, &service.OpsUpstreamErrorEvent{Kind: "failover", AccountID: 12, UpstreamStatusCode: 502}))
+			smartRouteBeginForward(c, 12).finish(c, f, false)
+			require.True(t, smartRouteHandlerFailover(c, f, false).ShouldRetryNextAccount())
+			require.True(t, smartRouteAllow(-11, "m"))
+			require.False(t, smartRouteAllow(-12, "m"))
+		})
 	}
 }
 
@@ -254,15 +311,15 @@ func TestSmartRouteGuardNativeAccountRetries(t *testing.T) {
 	require.False(t, smartRouteCanReplay(c, safe.StatusCode, safe.ResponseBody))
 }
 
-func TestSmartRouteBoundExplicitRefusalsPerGroup(t *testing.T) {
+func TestSmartRouteUsesNativeAccountBudget(t *testing.T) {
 	c := newSmartRouteGuardContext()
 	f := &service.UpstreamFailoverError{StatusCode: 503, RetryableOnSameAccount: true, ResponseBody: []byte(`{"error":{"code":"model_overloaded"}}`)}
-	for n := 1; n <= 2; n++ {
+	for n := 1; n <= 4; n++ {
 		smartRouteBeginForward(c).finish(c, f, false)
 		bounded := smartRouteHandlerFailover(c, f, false)
 		require.NotNil(t, bounded)
 		require.False(t, bounded.RetryableOnSameAccount)
-		require.Equal(t, n == 1, bounded.ShouldRetryNextAccount())
+		require.True(t, bounded.ShouldRetryNextAccount())
 		require.True(t, smartRouteCanReplay(c, 503, nil), "explicit refusals still allow the next group")
 	}
 	require.True(t, f.RetryableOnSameAccount)

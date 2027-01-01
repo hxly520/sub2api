@@ -166,6 +166,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
 	responseID := ""
+	failureResponseID := ""
 	var firstOutputScanGuard atomic.Bool
 	firstOutputScanGuard.Store(stageFirstOutput)
 	scanner := bufio.NewScanner(resp.Body)
@@ -435,6 +436,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		flushPending("Client disconnected during final flush, returning collected usage")
 		if !sawTerminalEvent {
+			if clientOutputStarted && !clientDisconnected && failureResponseID != "" {
+				c.Set(openAIStreamFailureResponseIDKey, failureResponseID)
+			}
 			if openAIStreamClientOutputStarted(c, clientOutputStarted) && !clientDisconnected {
 				s.recordOpenAIProxyStreamDisconnect(account, errors.New("stream ended before terminal event"), upstreamRequestID)
 			}
@@ -640,7 +644,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					})
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
-				if !outputStarted && !cyberHit {
+				if !outputStarted && !cyberHit && !openAIUsageHasTokens(usage) {
 					if compactErr := newOpenAICompactFallbackSignal(c, dataBytes, failedMessage); compactErr != nil {
 						sawFailedEvent = true
 						streamEarlyErr = compactErr
@@ -665,7 +669,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					}
 				}
 				safeguardHit := !cyberHit && isClaudeSafeguardForAccount(account, http.StatusOK, dataBytes, originalModel, mappedModel)
-				if !outputStarted {
+				// An already metered failure belongs to this attempt. Deliver its
+				// terminal frame instead of handing a retry signal to the caller.
+				if !outputStarted && !openAIUsageHasTokens(usage) {
 					shouldFailover := false
 					if !cyberHit && !safeguardHit {
 						if eventType == "error" {
@@ -822,6 +828,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 
 			// 写入客户端（客户端断开后继续 drain 上游）
 			if !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
+				if failureResponseID == "" {
+					failureResponseID = openAIStreamLifecycleResponseID(ctx, dataBytes, eventType)
+				}
 				shouldFlush := queueDrained && (clientOutputStarted || startsClientOutput)
 				if firstTokenMs == nil && startsVisibleOutput {
 					// 保证首个 token 事件尽快出站，避免影响 TTFT。
@@ -1686,6 +1695,31 @@ func extractOpenAIResponseIDFromJSONBytes(body []byte) string {
 		return id
 	}
 	return strings.TrimSpace(gjson.GetBytes(body, "response.id").String())
+}
+
+const openAIStreamFailureResponseIDKey = "openai_stream_failure_response_id"
+
+// Keep the first valid lifecycle ID local to the attempt. An event's own id
+// is not a response ID, and a buffered preamble may never reach the client.
+func openAIStreamLifecycleResponseID(ctx context.Context, data []byte, eventType string) string {
+	if (eventType != "response.created" && eventType != "response.in_progress" && eventType != "response.queued") ||
+		!InSmartRoute(ctx) || !gjson.ValidBytes(data) {
+		return ""
+	}
+	id := gjson.GetBytes(data, "response.id")
+	if id.Type != gjson.String || !openAIResponseIDPattern.MatchString(id.Str) {
+		return ""
+	}
+	return id.Str
+}
+
+// OpenAIStreamFailureResponseID is only for a synthetic response.failed after
+// interrupted output. It never establishes ownership for a continuation.
+func OpenAIStreamFailureResponseID(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	return c.GetString(openAIStreamFailureResponseIDKey)
 }
 
 const openAIHTTPResponseOwnerContextKey = "openai_http_response_owner"

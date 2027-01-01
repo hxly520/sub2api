@@ -190,13 +190,17 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
+		if !smartRouteWithinBudget(c) {
+			smartRouteBudgetError(c)
+			return
+		}
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			selectionCtx,
 			apiKey.GroupID,
 			"",
 			sessionHash,
 			forwardModel,
-			failedAccountIDs,
+			smartRouteExclusions(c, failedAccountIDs),
 			service.OpenAIUpstreamTransportAny,
 			service.OpenAIEndpointCapabilityChatCompletions,
 			false,
@@ -205,6 +209,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			requestPlatform,
 		)
 		if err != nil {
+			if smartRouteSelectionFailed(c, err) {
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("openai_chat_completions.account_select_aborted_client_disconnected", zap.Error(err))
 				return
@@ -253,6 +260,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if !smartRouteAcquireAccount(c, account.ID) {
+			releaseCompositePoolSelection(selection)
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
 		}
@@ -288,6 +300,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				c.Request.Context(), h.billingCacheService, h.gatewayService, apiKey, subscription, account, reqModel, false)
 			isPoolAttempt = true
 			if attemptPolicy.Failure.denied() {
+				smartRoutePolicyDenied(c)
 				releaseCompositePoolSelection(selection)
 				// streaming-aware writer：并发排队心跳可能已开始流，终止时不能拼 JSON。
 				streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
@@ -315,8 +328,14 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 
+		if !smartRouteProtocolTextAccount(c, account, reqModel, forwardModel, attemptPolicy.Mapping.MappedModel) {
+			releaseCompositePoolSelection(selection)
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
+			smartRoutePolicyDenied(c)
 			// 利润终检否决：排除该账号重新选号；否决次数达上限则按无可用账号终止。
 			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
 				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
@@ -325,6 +344,20 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			continue
 		}
 		if slotResult != openAISlotAcquireOK {
+			return
+		}
+		if selection.Account != account && !smartRouteProtocolTextAccount(c, selection.Account, reqModel, forwardModel, attemptPolicy.Mapping.MappedModel) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
+		if !smartRouteWithinBudget(c) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			smartRouteBudgetError(c)
 			return
 		}
 
@@ -354,7 +387,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				forwardCtx = attemptPolicy.AttemptCtx
 			}
 			forwardCtx = compositePoolReasoningEffortContext(forwardCtx, c, apiKey, account, body, false)
-			guard := smartRouteBeginForward(c)
+			guard := smartRouteBeginForward(c, account.ID)
 			res, forwardErr := h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, promptCacheKey, "")
 			guard.finish(c, forwardErr, res != nil)
 			return res, forwardErr

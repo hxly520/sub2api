@@ -52,6 +52,13 @@ jobs:
       - name: Unit tests
         working-directory: backend
         run: make test-unit
+      - name: Verify smart route settlement with PostgreSQL and Redis
+        working-directory: backend
+        shell: bash
+        run: |
+          set -eo pipefail
+          go test -tags=integration -count=1 -v -run '^TestSmartRouteBilling_FallbackReplayChargesOnce$' ./internal/repository | tee "$RUNNER_TEMP/smart-route-test.log"
+          grep -q '^--- PASS: TestSmartRouteBilling_FallbackReplayChargesOnce ' "$RUNNER_TEMP/smart-route-test.log"
       - name: Integration tests
         working-directory: backend
         run: make test-integration
@@ -80,6 +87,9 @@ jobs:
       - name: Retained 52Token frontend contracts
         working-directory: frontend
         run: pnpm exec vitest run src/utils/__tests__/publicStaticPages.spec.ts src/components/payment/__tests__/PaymentProviderDialog.spec.ts src/components/payment/__tests__/providerConfig.spec.ts
+      - name: Smart routing key editor, coverage and audit
+        working-directory: frontend
+        run: pnpm exec vitest run src/api/__tests__/keys.createFallback.spec.ts src/views/user/__tests__/KeysView.spec.ts src/components/admin/usage/__tests__/UsageRouteAudit.spec.ts
 
   golangci-lint:
     runs-on: ubuntu-latest

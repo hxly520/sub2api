@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -598,7 +597,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if cachedContentExclusions != nil {
 			excludedAccountIDs = mergeAccountIDSets(cachedContentExclusions, fs.FailedAccountIDs)
 		}
-		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, modelName, excludedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
+		if !smartRouteWithinBudget(c) {
+			smartRouteBudgetError(c)
+			return
+		}
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, modelName, smartRouteExclusions(c, excludedAccountIDs), "", int64(0)) // Gemini 不使用会话限制
 		if err == nil && cachedContentBinding != nil && selection.Account.ID != cachedContentBinding.AccountID {
 			if selection.Acquired && selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
@@ -606,6 +609,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			err = service.ErrNoAvailableAccounts
 		}
 		if err != nil {
+			if smartRouteSelectionFailed(c, err) {
+				return
+			}
 			if failoverClientGone(c) {
 				reqLog.Info("gemini.account_select_aborted_client_disconnected", zap.Error(err))
 				return
@@ -626,10 +632,14 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					diagPlatform = service.PlatformAntigravity
 				}
 				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, diagPlatform, err)
+				if smartRouteSessionFor(c) != nil {
+					cls = classifySelectionFailureError(err, cls)
+					cls.applyRetryAfter(c)
+				}
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
-				if !cls.ModelNotFound {
+				if !cls.ModelNotFound && cls.Status != http.StatusTooManyRequests {
 					cls.Message = "No available Gemini accounts: " + err.Error()
 				}
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
@@ -651,6 +661,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if !smartRouteAcquireAccount(c, account.ID) || !smartRouteProtocolTextAccount(c, account, modelName) {
+			releaseCompositePoolSelection(selection)
+			fs.FailedAccountIDs[account.ID] = struct{}{}
+			continue
+		}
 		stickyGuard.RecordSelection(apiKey.GroupID, selection)
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
 			return
@@ -733,6 +748,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
+			smartRoutePolicyDenied(c)
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -748,6 +764,13 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				googleError(c, http.StatusServiceUnavailable, profitVetoExhaustedMessage)
 				return
 			}
+			continue
+		}
+		if latest != account && !smartRouteProtocolTextAccount(c, latest, modelName) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			fs.FailedAccountIDs[account.ID] = struct{}{}
 			continue
 		}
 		account = latest
@@ -776,6 +799,14 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if fs.SwitchCount > 0 {
 			requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 		}
+		if !smartRouteWithinBudget(c) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			smartRouteBudgetError(c)
+			return
+		}
+		guard := smartRouteBeginForward(c, account.ID)
 		sessionGroupID := derefGroupID(apiKey.GroupID)
 		if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 			result, err = h.antigravityGatewayService.ForwardGemini(
@@ -792,12 +823,17 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		} else {
 			result, err = h.geminiCompatService.ForwardNative(requestCtx, c, account, modelName, action, stream, attemptBody)
 		}
+		guard.finish(c, err, result != nil)
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
 		if err != nil {
-			var failoverErr *service.UpstreamFailoverError
-			if errors.As(err, &failoverErr) {
+			if failoverErr := smartRouteHandlerFailover(c, err, result != nil); failoverErr != nil {
+				if guard != nil && c.Writer.Written() {
+					// Gemini SSE already has its own event sequence. Never append a second JSON response.
+					service.MarkOpsStreamError(c, "upstream_error", "Upstream request failed", http.StatusBadGateway)
+					return
+				}
 				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch failoverAction {
 				case FailoverContinue:
@@ -818,9 +854,13 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				}
 			}
 			// 转发层已写出错误响应；客户端断开时转发层不写，响应未提交则标记 499。
-			failoverClientGone(c)
+			if !failoverClientGone(c) && guard != nil && !c.Writer.Written() {
+				googleError(c, http.StatusBadGateway, "Upstream request failed")
+			}
 			reqLog.Error("gemini.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-			return
+			if result == nil || guard == nil {
+				return
+			}
 		}
 
 		// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
@@ -828,7 +868,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		clientIP := ip.GetClientIP(c)
 
 		// 保存 Gemini 内容摘要会话（用于 Fallback 匹配）
-		if useDigestFallback && geminiDigestChain != "" && geminiPrefixHash != "" {
+		if err == nil && useDigestFallback && geminiDigestChain != "" && geminiPrefixHash != "" {
 			if err := h.gatewayService.SaveGeminiSession(
 				c.Request.Context(),
 				derefGroupID(apiKey.GroupID),
@@ -852,6 +892,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		sessionID := service.ExtractClientSessionID(c)
 		// 长上下文阶梯由目录数据驱动，统一在计费路径内生效，入口无需声明。
 		channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
+		c.Set(smartRouteUsageSubmittedContextKey, true)
 		h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 			if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 				Result:             result,
@@ -881,6 +922,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				).Error("gemini.record_usage_failed", zap.Error(err))
 			}
 		})
+		if err != nil {
+			return
+		}
 		stickyGuard.MarkServed()
 		if stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) {
 			bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)

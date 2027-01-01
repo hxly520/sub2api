@@ -220,7 +220,7 @@ func RegisterGatewayRoutes(
 	{
 		// /v1/messages: auto-route based on group platform
 		gateway.POST("/messages", func(c *gin.Context) {
-			dispatchOpenAICompatibleGateway(c, h.OpenAIGateway.Messages, h.Gateway.Messages)
+			dispatchOpenAICompatibleGatewayWithSmartRouting(c, h, h.OpenAIGateway.Messages, h.Gateway.Messages)
 		})
 		// System One carries only JSON text; groupBodyLimit applies the text body limit.
 		gateway.POST("/systemone", h.Gateway.SystemOne)
@@ -366,7 +366,9 @@ func RegisterGatewayRoutes(
 		gemini.GET("/models", h.Gateway.GeminiV1BetaListModels)
 		gemini.GET("/models/:model", h.Gateway.GeminiV1BetaGetModel)
 		// Gin treats ":" as a param marker, but Gemini uses "{model}:{action}" in the same segment.
-		gemini.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
+		gemini.POST("/models/*modelAction", func(c *gin.Context) {
+			dispatchWithSmartRouting(c, h, h.Gateway.GeminiV1BetaModels)
+		})
 		gemini.POST("/interactions", h.Gateway.GeminiV1BetaInteractions)
 		// 显式上下文缓存：网关自管资源 ID 与账号绑定，list/get 只读本地记录。
 		gemini.POST("/cachedContents", h.Gateway.GeminiCachedContentsCreate)
@@ -650,6 +652,12 @@ const smartRouteCompositeStepKey = "__smart_route_composite_step"
 // routing before the normal platform dispatcher. Each candidate is then sent
 // through its native OpenAI or generic handler, preserving official behavior.
 func dispatchOpenAICompatibleGatewayWithSmartRouting(c *gin.Context, h *handler.Handlers, openAIHandler, genericHandler gin.HandlerFunc) {
+	dispatchWithSmartRouting(c, h, func(c *gin.Context) {
+		dispatchOpenAICompatibleGateway(c, openAIHandler, genericHandler)
+	})
+}
+
+func dispatchWithSmartRouting(c *gin.Context, h *handler.Handlers, next gin.HandlerFunc) {
 	step, _ := c.Get(smartRouteCompositeStepKey)
 	applyStep, _ := step.(gin.HandlerFunc)
 	h.Gateway.WithAPIKeySmartRouting(c, func() {
@@ -660,7 +668,7 @@ func dispatchOpenAICompatibleGatewayWithSmartRouting(c *gin.Context, h *handler.
 			}
 		}
 		if !c.IsAborted() {
-			dispatchOpenAICompatibleGateway(c, openAIHandler, genericHandler)
+			next(c)
 		}
 	})
 }
@@ -724,16 +732,14 @@ func compositeTargetPlatformMiddleware(
 		if model != "" {
 			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
-				c.Abort()
+				writeCompositeResolveFailure(c)
 				return
 			}
 			// 含 OAuth 账号的跨平台歧义是分组配置错误：拒绝而不是放行。否则未解析的
 			// 请求落到默认 Anthropic handler，handler 再按模型名前缀另猜平台，
 			// OAuth 凭据被送进不匹配的协议管线（如 ChatGPT token 发往 Anthropic）。
 			if decision.OAuthAmbiguous() {
-				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": decision.AmbiguousMessage()}})
+				writeCompositeRouteAdmissionError(c, http.StatusBadRequest, decision.AmbiguousMessage())
 				return
 			}
 			if !decision.Matched {
@@ -795,6 +801,29 @@ func compositeTargetPlatformMiddleware(
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 	}
+	return deferCompositeStepForSmartRouting(applyStep)
+}
+
+// A resolver outage is terminal, never an empty account pool. Keep the
+// ordinary path untouched; a smart-routed failure uses the inbound protocol.
+func writeCompositeResolveFailure(c *gin.Context) {
+	const msg = "Failed to resolve composite model route"
+	const status = http.StatusInternalServerError
+	c.Abort()
+	if service.InSmartRoute(c.Request.Context()) {
+		switch {
+		case strings.HasPrefix(c.Request.URL.Path, "/v1beta/models/"):
+			middleware.GoogleErrorWriter(c, status, msg)
+			return
+		case strings.TrimSuffix(c.Request.URL.Path, "/") == "/v1/messages":
+			middleware.AnthropicErrorWriter(c, status, msg)
+			return
+		}
+	}
+	c.JSON(status, gin.H{"error": gin.H{"type": "server_error", "message": msg}})
+}
+
+func deferCompositeStepForSmartRouting(applyStep gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 智能路由须保留客户端原始模型，并在每次选定分组后独立解析平台和改写模型。
 		// 即使主组不是 composite，备用组也可能是；单次分发的媒体等请求仍会执行此步骤。
@@ -822,7 +851,7 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 	if resolver == nil {
 		resolver = service.NewCompositeRouteResolver(nil)
 	}
-	return func(c *gin.Context) {
+	return deferCompositeStepForSmartRouting(func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
 		if ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 			model := compositeGeminiModelFromParams(c)
@@ -841,8 +870,7 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 			if model != "" {
 				decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, service.CompositeRouteEndpointGemini)
 				if err != nil {
-					c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
-					c.Abort()
+					writeCompositeResolveFailure(c)
 					return
 				}
 				if decision.Matched {
@@ -855,8 +883,7 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 				c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformGemini))
 			}
 		}
-		c.Next()
-	}
+	})
 }
 
 // narrowCompositeDecisionForGeminiEndpoint 约束 /v1beta/* 上的非显式路由归属决策：
