@@ -19,18 +19,36 @@ func TestSmartRouteBilling_FallbackReplayChargesOnce(t *testing.T) {
 	id := uuid.NewString()
 	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, id)
 	client := testEntClient(t)
+	// The billing lane commits on its own connections. testEntClient has no
+	// enclosing rollback: an uncollected usage row changes dashboard totals in
+	// later suites. Register only this fixture's IDs, in foreign-key order.
+	// Cleanup is LIFO, so the lane and cache workers stop before row removal.
+	cleanup := func(query string, args ...any) {
+		t.Cleanup(func() {
+			_, err := integrationDB.ExecContext(context.Background(), query, args...)
+			require.NoError(t, err)
+		})
+	}
 	user := mustCreateUser(t, client, &service.User{Email: id + "@example.com", Balance: 100})
+	cleanup("DELETE FROM users WHERE id = $1 AND email = $2", user.ID, user.Email)
 	primary := mustCreateGroup(t, client, &service.Group{Name: "primary-" + id, RateMultiplier: 0.5})
+	cleanup("DELETE FROM groups WHERE id = $1 AND name = $2", primary.ID, primary.Name)
 	fallback := mustCreateGroup(t, client, &service.Group{Name: "fallback-" + id, RateMultiplier: 2})
+	cleanup("DELETE FROM groups WHERE id = $1 AND name = $2", fallback.ID, fallback.Name)
 	account := mustCreateAccount(t, client, &service.Account{
 		Name: "account-" + id, Type: service.AccountTypeAPIKey, Extra: map[string]any{"quota_limit": 100.0},
 	})
+	cleanup("DELETE FROM accounts WHERE id = $1 AND name = $2", account.ID, account.Name)
 	keys := NewAPIKeyRepository(client, integrationDB)
 	key := &service.APIKey{
 		Key: "sk-" + id, Name: "smart-route", UserID: user.ID, User: user, Status: service.StatusActive,
 		GroupID: &primary.ID, Group: primary, FallbackGroupIDs: []int64{fallback.ID}, Quota: 10, RateLimit5h: 10,
 	}
 	require.NoError(t, keys.Create(ctx, key))
+	cleanup("DELETE FROM api_keys WHERE id = $1 AND user_id = $2", key.ID, user.ID)
+	cleanup("DELETE FROM user_group_rate_multipliers WHERE user_id = $1 AND group_id = $2", user.ID, fallback.ID)
+	cleanup("DELETE FROM usage_billing_dedup WHERE api_key_id = $1 AND request_id = $2", key.ID, "client:"+id)
+	cleanup("DELETE FROM usage_logs WHERE api_key_id = $1 AND user_id = $2", key.ID, user.ID)
 	rates := NewUserGroupRateRepository(integrationDB)
 	fallbackRate := 1.5
 	require.NoError(t, rates.SyncUserGroupRates(ctx, user.ID, map[int64]*float64{fallback.ID: &fallbackRate}))
