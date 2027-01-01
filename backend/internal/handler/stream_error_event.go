@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -64,10 +65,14 @@ func writeResponsesFailedSSE(c *gin.Context, errType, code, message string) bool
 		return false
 	}
 
+	id := service.OpenAIStreamFailureResponseID(c)
+	if id == "" {
+		id = synthesizeResponseID(c)
+	}
 	payload, err := json.Marshal(responsesFailedEvent{
 		Type: "response.failed",
 		Response: responsesFailedBody{
-			ID:        synthesizeResponseID(c),
+			ID:        id,
 			Object:    "response",
 			CreatedAt: time.Now().Unix(),
 			Model:     requestModel(c),

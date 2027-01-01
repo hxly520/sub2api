@@ -1590,7 +1590,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 			!s.service.hasPersistentUnrestrictedOpenAIModelCapableAccount(ctx, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability, req.RequiredImageCapability, req.RequiredTransport) {
 			return nil, 0, 0, 0, newChannelModelRestrictedError(req.RequestedModel)
 		}
-		return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary(""))
+		return nil, 0, 0, 0, filterStats.emptyPoolError(ctx, req.RequestedModel, false)
 	}
 
 	loadMap := map[int64]*AccountLoadInfo{}

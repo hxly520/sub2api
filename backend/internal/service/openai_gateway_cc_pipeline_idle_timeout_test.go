@@ -154,5 +154,7 @@ func TestForwardResponses_ChatFallbackStreamIdleTimeoutSkipsFinalize(t *testing.
 	require.Equal(t, 1, result.Usage.OutputTokens)
 	out := rec.Body.String()
 	require.Contains(t, out, `"delta":"he"`)
+	require.Equal(t, 1, strings.Count(out, "event: response.failed"))
+	require.Contains(t, out, `"output_tokens":1`)
 	require.NotContains(t, out, "event: response.completed")
 }

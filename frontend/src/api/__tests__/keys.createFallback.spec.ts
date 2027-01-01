@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { create } from '../keys'
+import { create, getRouteCoverage } from '../keys'
 
-const { post } = vi.hoisted(() => ({ post: vi.fn() }))
-vi.mock('../client', () => ({ apiClient: { post } }))
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+vi.mock('../client', () => ({ apiClient: { get, post } }))
 
 describe('API key fallback group payload', () => {
   beforeEach(() => {
@@ -27,5 +27,15 @@ describe('API key fallback group payload', () => {
       name: 'single group key',
       group_id: 7,
     })
+  })
+
+  it('only queries saved coverage by ID and public model, without a generation request', async () => {
+    const signal = new AbortController().signal
+    const data = { model: 'text/v2-2026-01-01', groups: [] }
+    get.mockResolvedValueOnce({ data })
+
+    expect(await getRouteCoverage(12, data.model, signal)).toEqual(data)
+    expect(get).toHaveBeenCalledWith('/keys/12/route-coverage', { params: { model: data.model }, signal })
+    expect(post).not.toHaveBeenCalled()
   })
 })

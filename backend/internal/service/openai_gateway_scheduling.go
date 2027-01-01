@@ -1041,7 +1041,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 			!s.hasPersistentUnrestrictedOpenAIModelCapableAccount(ctx, groupID, platform, requestedModel, requireCompact, requiredCapability, requiredImageCapability, requiredTransport) {
 			return nil, false, false, newChannelModelRestrictedError(requestedModel)
 		}
-		return nil, false, false, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
+		return nil, false, false, filterStats.emptyPoolError(ctx, requestedModel, compactBlocked)
 	}
 
 	hydrated, err := s.schedulerSnapshot.hydrateSelectedAccount(ctx, groupID, selected)
@@ -1641,7 +1641,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			!s.hasPersistentUnrestrictedOpenAIModelCapableAccount(ctx, groupID, platform, requestedModel, requireCompact, requiredCapability, requiredImageCapability, requiredTransport) {
 			return nil, newChannelModelRestrictedError(requestedModel)
 		}
-		return nil, noAvailableOpenAISelectionError(requestedModel, false, filterStats.summary(""))
+		return nil, filterStats.emptyPoolError(ctx, requestedModel, false)
 	}
 	rateOrder := openAILegacyUpstreamRateOrder{}
 	if preferLowUpstreamRate {

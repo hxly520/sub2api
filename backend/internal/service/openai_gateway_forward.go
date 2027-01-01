@@ -1477,13 +1477,18 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// Handle normal response
 		var usage *OpenAIUsage
 		var firstTokenMs *int
+		var meteredStreamErr error
 		responseID := ""
 		imageCount := 0
 		searchCount := 0
 		var imageOutputSizes []string
 		if reqStream {
 			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
-			if err != nil {
+			if err != nil && streamResult != nil && openAIUsageHasTokens(streamResult.usage) {
+				// Metered attempts must reach the handler's single usage submission
+				// path, never the same-account, compact or scheduler retry paths.
+				meteredStreamErr = openAIMeteredStreamError(err)
+			} else if err != nil {
 				// #8933: the upstream stream was reset after the connection was
 				// established but before any byte reached the client. Replay once on
 				// the same account; the reset is a transport incident, not an account
@@ -1567,7 +1572,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			imageOutputSizes = nonStreamResult.imageOutputSizes
 			searchCount = nonStreamResult.searchCount
 		}
-		s.bindHTTPResponseAccount(ctx, c, account, responseID)
+		if meteredStreamErr == nil {
+			s.bindHTTPResponseAccount(ctx, c, account, responseID)
+		}
 
 		// Extract and save Codex usage snapshot from response headers (for OAuth accounts).
 		// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
@@ -1615,8 +1622,19 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			forwardResult.SearchCount = searchCount
 		}
 		stampOpenAIResponsesUpstreamEndpoint(c, forwardResult)
-		return forwardResult, nil
+		return forwardResult, meteredStreamErr
 	}
+}
+
+// Once upstream has reported real tokens we cannot safely submit a second
+// generation, even if no bytes reached the client. Do not wrap retry signals:
+// ordinary keys also inspect the error chain when deciding whether to retry.
+func openAIMeteredStreamError(err error) error {
+	var failover *UpstreamFailoverError
+	if _, compact := asOpenAICompactFallbackSignal(err); compact || errors.As(err, &failover) {
+		return errors.New("upstream stream interrupted after usage was reported")
+	}
+	return err
 }
 
 func shouldForwardOpenAIResponsesViaRawChatCompletions(account *Account) bool {

@@ -155,15 +155,18 @@
           </template>
 
           <template #cell-group="{ row }">
-            <div class="group/dropdown relative">
+            <div class="flex max-w-xs flex-col items-end gap-1.5 whitespace-normal text-xs md:min-w-[14rem] md:items-start" data-test="key-route">
               <button
                 :ref="(el) => setGroupButtonRef(row.id, el)"
                 @click="openGroupSelector(row)"
-                class="-mx-2 -my-1 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 transition-all duration-200 hover:bg-gray-100 dark:hover:bg-dark-700"
+                class="group/dropdown -mx-2 -my-1 flex max-w-full cursor-pointer flex-wrap items-center justify-end gap-x-1.5 gap-y-1 rounded-lg px-2 py-1 transition-colors hover:bg-gray-100 md:justify-start dark:hover:bg-dark-700"
                 :title="t('keys.clickToChangeGroup')"
+                :aria-expanded="groupSelectorKeyId === row.id"
               >
                 <GroupBadge
                   v-if="row.group"
+                  class="min-w-0 max-w-full"
+                  :title="row.group.name"
                   :name="row.group.name"
                   :platform="row.group.platform"
                   :subscription-type="row.group.subscription_type"
@@ -174,10 +177,10 @@
                   :peak-end="row.group.peak_end"
                   :peak-rate-multiplier="row.group.peak_rate_multiplier"
                 />
-                <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
-                  t('keys.noGroup')
-                }}</span>
-                <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.selectGroup') }}</span>
+                <span v-else class="text-sm text-gray-500 [overflow-wrap:anywhere] dark:text-dark-400">
+                  {{ row.group_id ? routeGroupName(row.group_id) : t('keys.noGroup') }}
+                </span>
+                <span class="text-gray-500 dark:text-gray-400">{{ t('keys.clickToChangeGroup') }}</span>
                 <svg
                   class="h-3.5 w-3.5 text-gray-400 opacity-60 transition-opacity group-hover/dropdown:opacity-100"
                   fill="none"
@@ -192,6 +195,24 @@
                   />
                 </svg>
               </button>
+              <template v-if="row.group_id">
+                <div class="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 md:justify-start">
+                  <span :class="row.fallback_group_ids?.length ? 'font-medium text-emerald-700 dark:text-emerald-400' : 'text-gray-500 dark:text-gray-400'">
+                    {{ row.fallback_group_ids?.length ? t('keys.routeSmart') : t('keys.routeSingle') }}
+                  </span>
+                  <button
+                    class="text-primary-600 hover:underline dark:text-primary-400"
+                    @click="coverageKey = { id: row.id, name: row.name }"
+                  >{{ t('keys.coverage.title') }}</button>
+                </div>
+                <ol v-if="row.fallback_group_ids?.length" class="flex flex-wrap justify-end gap-x-1.5 gap-y-1 text-gray-600 md:justify-start dark:text-gray-300">
+                  <li>{{ t('keys.routePrimary') }}</li>
+                  <li v-for="(id, index) in row.fallback_group_ids" :key="id" class="[overflow-wrap:anywhere]">
+                    <span class="text-gray-500 dark:text-gray-400">→ {{ t('keys.routeFallback', { index: index + 1 }) }}</span>
+                    {{ routeGroupName(id) }}
+                  </li>
+                </ol>
+              </template>
             </div>
           </template>
 
@@ -476,10 +497,21 @@
       </template>
     </TablePageLayout>
 
+    <RouteCoverageDialog
+      v-if="coverageKey"
+      :key="coverageKey.id"
+      :key-id="coverageKey.id"
+      :key-name="coverageKey.name"
+      :group-name="routeGroupName"
+      @close="coverageKey = null"
+    />
+
     <!-- Create/Edit Modal -->
     <BaseDialog
       :show="showCreateModal || showEditModal"
       :title="showEditModal ? t('keys.editKey') : t('keys.createKey')"
+      :show-close-button="!submitting"
+      :close-on-escape="!submitting"
       width="normal"
       @close="closeModals"
     >
@@ -609,7 +641,7 @@
                 {{ index + 1 }}
               </span>
               <span class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-100">
-                {{ fallbackGroupName(groupId) }}
+                {{ routeGroupName(groupId) }}
               </span>
               <button
                 type="button"
@@ -668,11 +700,9 @@
             </template>
           </Select>
           <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('keys.fallbackGroupsHint') }}</p>
-          <p v-if="formData.fallback_group_ids.length && !mainGroupCanUseFallbacks" class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200" role="alert">
-            {{ t('keys.fallbackGroupsNeedStandard') }}
-          </p>
-          <p v-else-if="fallbackNotice" class="text-xs text-amber-700 dark:text-amber-300" role="status">
-            {{ fallbackNotice }}
+          <p v-if="formData.fallback_group_ids.length" class="text-xs leading-5 text-amber-700 dark:text-amber-300">{{ t('keys.routeBilling') }}</p>
+          <p v-if="routeError" class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200" role="alert">
+            {{ routeError }}
           </p>
         </section>
 
@@ -1079,13 +1109,13 @@
       </form>
       <template #footer>
         <div class="flex justify-end gap-3">
-          <button @click="closeModals" type="button" class="btn btn-secondary">
+          <button @click="closeModals" type="button" class="btn btn-secondary" :disabled="submitting">
             {{ t('common.cancel') }}
           </button>
           <button
             form="key-form"
             type="submit"
-            :disabled="submitting"
+            :disabled="submitting || !!routeError"
             class="btn btn-primary"
             data-tour="key-form-submit"
           >
@@ -1217,7 +1247,7 @@
     <!-- Group Selector Dropdown (Teleported to body to avoid overflow clipping) -->
     <Teleport to="body">
       <div
-        v-if="groupSelectorKeyId !== null && dropdownPosition"
+        v-if="selectedKeyForGroup && dropdownPosition"
         ref="dropdownRef"
         class="animate-in fade-in slide-in-from-top-2 fixed z-[100000020] w-max max-w-[calc(100vw-16px)] overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-black/5 duration-200 sm:min-w-[380px] dark:bg-dark-800 dark:ring-white/10"
         style="pointer-events: auto !important;"
@@ -1229,6 +1259,7 @@
       >
         <!-- Search box -->
         <div class="border-b border-gray-100 p-2 dark:border-dark-700">
+          <p class="mb-2 max-w-[364px] px-1 text-xs text-gray-500 dark:text-gray-400">{{ t('keys.primaryOnlyHint') }}</p>
           <div class="relative">
             <svg class="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
               <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -1247,6 +1278,7 @@
           <button
             v-for="option in filteredGroupOptions"
             :key="option.value ?? 'null'"
+            :data-group-id="option.value"
             @click="changeGroup(selectedKeyForGroup!, option.value)"
             :class="[
               'flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm transition-colors',
@@ -1298,6 +1330,7 @@ import { keysAPI, authAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
+import RouteCoverageDialog from '@/components/keys/RouteCoverageDialog.vue'
 	import DataTable from '@/components/common/DataTable.vue'
 	import Pagination from '@/components/common/Pagination.vue'
 	import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -1515,6 +1548,7 @@ const ccsClientOptions = computed(() => {
   ] as const
 })
 const selectedKey = ref<ApiKey | null>(null)
+const coverageKey = ref<Pick<ApiKey, 'id' | 'name'> | null>(null)
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
 const publicSettings = ref<PublicSettings | null>(null)
@@ -1562,7 +1596,6 @@ const formData = ref({
 })
 
 const fallbackGroupToAdd = ref<number | null>(null)
-const fallbackNotice = ref('')
 
 // 自定义Key验证
 const customKeyError = computed(() => {
@@ -1652,27 +1685,35 @@ const formGroupOptions = computed(() => showEditModal.value
   : groupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)
 )
 
-const mainGroupCanUseFallbacks = computed(() => {
-  const primary = groups.value.find((group) => group.id === formData.value.group_id)
-  return primary?.status === 'active' && primary.subscription_type === 'standard'
-})
+const groupsById = computed(() => new Map(groups.value.map((group) => [group.id, group])))
+const routeGroupName = (id: number) => groupsById.value.get(id)?.name || '#' + id
+
+const isRoutingGroup = (id: number | null) => {
+  const group = id === null ? undefined : groupsById.value.get(id)
+  return group?.status === 'active' && group.subscription_type === 'standard'
+}
+
+// Editing a primary must never silently clear or reorder the saved fallback list.
+const validateRoute = (primary: number | null, fallbacks: number[]) => {
+  if (!fallbacks.length) return ''
+  if (fallbacks.length > 4) return t('keys.fallbackGroupLimit')
+  if (new Set([primary, ...fallbacks]).size !== fallbacks.length + 1) return t('keys.routeDuplicate')
+  if (!isRoutingGroup(primary)) return t('keys.fallbackGroupsNeedStandard')
+  const invalid = fallbacks.find((id) => !isRoutingGroup(id))
+  return invalid === undefined ? '' : t('keys.routeInvalidFallback', { group: routeGroupName(invalid) })
+}
+
+const routeError = computed(() => validateRoute(formData.value.group_id, formData.value.fallback_group_ids))
+const mainGroupCanUseFallbacks = computed(() => isRoutingGroup(formData.value.group_id))
 
 const availableFallbackGroupOptions = computed(() => {
   if (!mainGroupCanUseFallbacks.value || formData.value.fallback_group_ids.length >= 4) return []
-  const allowedIds = new Set(
-    groups.value
-      .filter((group) => group.status === 'active' && group.subscription_type === 'standard')
-      .map((group) => group.id)
-  )
   return groupOptions.value.filter((group) =>
-    allowedIds.has(group.value) &&
+    isRoutingGroup(group.value) &&
     group.value !== formData.value.group_id &&
     !formData.value.fallback_group_ids.includes(group.value)
   )
 })
-
-const fallbackGroupName = (groupId: number) =>
-  groupOptions.value.find((group) => group.value === groupId)?.label || `#${groupId}`
 
 watch(fallbackGroupToAdd, (groupId) => {
   if (groupId === null) return
@@ -1682,21 +1723,8 @@ watch(fallbackGroupToAdd, (groupId) => {
     availableFallbackGroupOptions.value.some((group) => group.value === groupId)
   ) {
     formData.value.fallback_group_ids = [...formData.value.fallback_group_ids, groupId]
-    fallbackNotice.value = ''
   }
   fallbackGroupToAdd.value = null
-})
-
-watch(() => formData.value.group_id, (groupId, previousGroupId) => {
-  if (groupId === previousGroupId || formData.value.fallback_group_ids.length === 0) return
-  const primary = groups.value.find((group) => group.id === groupId)
-  if (primary?.status !== 'active' || primary.subscription_type !== 'standard') {
-    formData.value.fallback_group_ids = []
-    fallbackNotice.value = t('keys.fallbackGroupsCleared')
-    return
-  }
-  formData.value.fallback_group_ids = formData.value.fallback_group_ids.filter((id) => id !== groupId)
-  fallbackNotice.value = ''
 })
 
 const moveFallbackGroup = (index: number, offset: -1 | 1) => {
@@ -1709,7 +1737,6 @@ const moveFallbackGroup = (index: number, offset: -1 | 1) => {
 
 const removeFallbackGroup = (groupId: number) => {
   formData.value.fallback_group_ids = formData.value.fallback_group_ids.filter((id) => id !== groupId)
-  fallbackNotice.value = ''
 }
 
 const selectCreateProvider = (provider: KeyGroupProvider) => {
@@ -1901,7 +1928,6 @@ const editKey = (key: ApiKey) => {
     expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
   }
   fallbackGroupToAdd.value = null
-  fallbackNotice.value = ''
   showEditModal.value = true
 }
 
@@ -1952,14 +1978,43 @@ const openGroupSelector = (key: ApiKey) => {
   }
 }
 
-const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
+// A successful write is not proof that the ordered list persisted. A failed read
+// must not encourage a second create, nor should a mismatch trigger another write.
+const verifySavedRoute = async (id: number, primary: number, expected: number[], action: string) => {
+  let saved: ApiKey
+  try {
+    saved = await keysAPI.getById(id)
+    if (saved.id !== id || !Array.isArray(saved.fallback_group_ids ?? [])) throw new Error('Invalid route')
+  } catch {
+    appStore.showWarning(t('keys.routeUnverified', { action }))
+    return
+  }
+  const actual = saved.fallback_group_ids ?? []
+  const route = saved.group_id
+    ? [saved.group?.name || routeGroupName(saved.group_id), ...actual.map(routeGroupName)].join(' → ')
+    : t('keys.noGroup')
+  if (saved.group_id !== primary || actual.length !== expected.length || actual.some((value, i) => value !== expected[i])) {
+    appStore.showWarning(t('keys.routeMismatch', { route }))
+    return
+  }
+  const mode = actual.length ? t('keys.routeSmart') : t('keys.routeSingle')
+  appStore.showSuccess(t('keys.routeVerified', { action, mode, route }))
+}
+
+const changeGroup = async (key: ApiKey, newGroupId: number) => {
   groupSelectorKeyId.value = null
   dropdownPosition.value = null
   if (key.group_id === newGroupId) return
+  const fallbacks = key.fallback_group_ids ?? []
+  const error = validateRoute(newGroupId, fallbacks)
+  if (error) {
+    appStore.showError(error)
+    return
+  }
 
   try {
     await keysAPI.update(key.id, { group_id: newGroupId })
-    appStore.showSuccess(t('keys.groupChangedSuccess'))
+    await verifySavedRoute(key.id, newGroupId, fallbacks, t('keys.groupChangedSuccess'))
     loadApiKeys()
   } catch (error) {
     appStore.showError(t('keys.failedToChangeGroup'))
@@ -1984,18 +2039,15 @@ const confirmDelete = (key: ApiKey) => {
 }
 
 const handleSubmit = async () => {
+  if (submitting.value) return
   // Validate group_id is required
   if (formData.value.group_id === null) {
     appStore.showError(t('keys.groupRequired'))
     return
   }
 
-  if (formData.value.fallback_group_ids.length > 4) {
-    appStore.showError(t('keys.fallbackGroupLimit'))
-    return
-  }
-  if (formData.value.fallback_group_ids.length > 0 && !mainGroupCanUseFallbacks.value) {
-    appStore.showError(t('keys.fallbackGroupsNeedStandard'))
+  if (routeError.value) {
+    appStore.showError(routeError.value)
     return
   }
 
@@ -2046,13 +2098,16 @@ const handleSubmit = async () => {
     rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? formData.value.rate_limit_7d : 0,
   } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
 
+  const primary = formData.value.group_id
+  const fallbacks = [...formData.value.fallback_group_ids]
   submitting.value = true
   try {
     if (showEditModal.value && selectedKey.value) {
+      const id = selectedKey.value.id
       const updates: UpdateApiKeyRequest = {
         name: formData.value.name,
-        group_id: formData.value.group_id,
-        fallback_group_ids: [...formData.value.fallback_group_ids],
+        group_id: primary,
+        fallback_group_ids: fallbacks,
         ip_whitelist: ipWhitelist,
         ip_blacklist: ipBlacklist,
         quota: quota,
@@ -2064,22 +2119,22 @@ const handleSubmit = async () => {
       if (shouldSubmitEditStatus(selectedKey.value, formData.value.status)) {
         updates.status = formData.value.status
       }
-      await keysAPI.update(selectedKey.value.id, updates)
-      appStore.showSuccess(t('keys.keyUpdatedSuccess'))
+      await keysAPI.update(id, updates)
+      await verifySavedRoute(id, primary, fallbacks, t('keys.keyUpdatedSuccess'))
     } else {
       const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
-      await keysAPI.create(
+      const created = await keysAPI.create(
         formData.value.name,
-        formData.value.group_id,
+        primary,
         customKey,
         ipWhitelist,
         ipBlacklist,
         quota,
         expiresInDays,
         rateLimitData,
-        formData.value.fallback_group_ids
+        fallbacks
       )
-      appStore.showSuccess(t('keys.keyCreatedSuccess'))
+      await verifySavedRoute(created.id, primary, fallbacks, t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
       if (onboardingStore.isCurrentStep('[data-tour="key-form-submit"]')) {
         onboardingStore.nextStep(500)
@@ -2121,7 +2176,6 @@ const closeModals = () => {
   showEditModal.value = false
   selectedKey.value = null
   fallbackGroupToAdd.value = null
-  fallbackNotice.value = ''
   formData.value = {
     name: '',
     group_id: null,

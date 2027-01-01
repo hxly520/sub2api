@@ -629,11 +629,11 @@ urlFallbackLoop:
 					Kind:               "request_error",
 					Message:            safeErr,
 				})
-				if shouldAntigravityFallbackToNextURL(err, 0) && urlIdx < len(availableURLs)-1 {
+				if !isSmartRouteRequest(p.ctx) && shouldAntigravityFallbackToNextURL(err, 0) && urlIdx < len(availableURLs)-1 {
 					logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (connection error): %s -> %s", p.prefix, baseURL, availableURLs[urlIdx+1])
 					continue urlFallbackLoop
 				}
-				if attempt < antigravityMaxRetries {
+				if !isSmartRouteRequest(p.ctx) && attempt < antigravityMaxRetries {
 					logger.LegacyPrintf("service.antigravity_gateway", "%s status=request_failed retry=%d/%d error=%v", p.prefix, attempt, antigravityMaxRetries, err)
 					if !sleepAntigravityBackoffWithContext(p.ctx, attempt, 0) {
 						logger.LegacyPrintf("service.antigravity_gateway", "%s status=context_canceled_during_backoff", p.prefix)
@@ -670,6 +670,16 @@ urlFallbackLoop:
 						Header:     resp.Header.Clone(),
 						Body:       io.NopCloser(bytes.NewReader(respBody)),
 					}
+					break urlFallbackLoop
+				}
+
+				// Preserve native policy and 429 cooldown, but do not stack per-URL,
+				// single-account or capacity retries on top of the request-wide budget.
+				if isSmartRouteRequest(p.ctx) {
+					if resp.StatusCode == http.StatusTooManyRequests {
+						s.applyAntigravity429Cooldown(p, resp, respBody)
+					}
+					resp.Body = io.NopCloser(bytes.NewReader(respBody))
 					break urlFallbackLoop
 				}
 

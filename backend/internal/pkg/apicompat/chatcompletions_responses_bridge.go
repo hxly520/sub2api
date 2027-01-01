@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -1374,6 +1375,13 @@ func extractCustomToolCallInput(arguments string) string {
 // 的调用会还原为 tool_search_call 项；namespaceTools 是 namespace 子工具的摊平名
 // 映射（见 NamespaceToolNames），命中的调用还原为带 namespace 字段的 function_call 项。
 func ChatCompletionsResponseToResponses(resp *ChatCompletionsResponse, model string, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName) *ResponsesResponse {
+	out, _ := ChatCompletionsResponseToResponsesChecked(resp, model, customTools, functionTools, toolSearch, namespaceTools)
+	return out
+}
+
+// ChatCompletionsResponseToResponsesChecked preserves usage and valid output
+// while reporting invalid tool arguments to the gateway for diagnostics.
+func ChatCompletionsResponseToResponsesChecked(resp *ChatCompletionsResponse, model string, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName) (*ResponsesResponse, error) {
 	id := ""
 	if resp != nil {
 		id = resp.ID
@@ -1402,27 +1410,64 @@ func ChatCompletionsResponseToResponses(resp *ChatCompletionsResponse, model str
 	}
 	if resp == nil {
 		out.Output = []ResponsesOutput{emptyResponsesMessageOutput()}
-		return out
+		return out, nil
 	}
 	if out.Model == "" {
 		out.Model = resp.Model
 	}
 
+	var err error
 	if len(resp.Choices) > 0 {
 		choice := resp.Choices[0]
-		out.Output = chatMessageToResponsesOutput(choice.Message, choice.FinishReason, customTools, functionTools, toolSearch, namespaceTools)
+		if chatResponsesFinishFailed(choice.FinishReason) {
+			err = errors.New("upstream Chat generation failed")
+		} else {
+			out.Output, err = chatMessageToResponsesOutput(choice.Message, choice.FinishReason, customTools, functionTools, toolSearch, namespaceTools)
+		}
 		if reason := chatResponsesIncompleteReason(choice.FinishReason); reason != "" {
 			out.Status = "incomplete"
 			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: reason}
 		}
+	} else {
+		err = errors.New("upstream Chat response has no choices")
 	}
-	if len(out.Output) == 0 {
+	if err != nil {
+		markChatResponsesFailure(out, err)
+	} else if len(out.Output) == 0 {
 		out.Output = []ResponsesOutput{emptyResponsesMessageOutput()}
 	}
 	if resp.Usage != nil {
 		out.Usage = ChatUsageToResponsesUsage(resp.Usage)
 	}
-	return out
+	return out, err
+}
+
+// Never include upstream-controlled IDs, names or arguments in diagnostics.
+var ErrInvalidChatToolArguments = errors.New("upstream tool arguments are invalid JSON")
+
+func markChatResponsesFailure(out *ResponsesResponse, err error) {
+	if out.Output == nil {
+		out.Output = []ResponsesOutput{}
+	}
+	if out.IncompleteDetails != nil {
+		return
+	}
+	out.Status = "failed"
+	message := "The upstream Chat response ended unexpectedly."
+	if errors.Is(err, ErrInvalidChatToolArguments) {
+		message = "The upstream model returned invalid tool arguments. Try a smaller operation or split it into steps."
+	}
+	out.Error = &ResponsesError{Code: "server_error", Message: message}
+}
+
+func validChatToolArguments(arguments string, custom bool, finishReason string) bool {
+	args := strings.TrimSpace(arguments)
+	// Custom tools may carry free-form text instead of an input wrapper.
+	// Never reinterpret a truncated JSON wrapper as a free-form command.
+	if custom && args != "" && args[0] != '{' {
+		return chatResponsesIncompleteReason(finishReason) == ""
+	}
+	return args != "" && args[0] == '{' && json.Valid([]byte(args))
 }
 
 func chatServiceTier(resp *ChatCompletionsResponse) string {
@@ -1430,6 +1475,14 @@ func chatServiceTier(resp *ChatCompletionsResponse) string {
 		return ""
 	}
 	return resp.ServiceTier
+}
+
+func chatResponsesFinishFailed(finishReason string) bool {
+	switch finishReason {
+	case "error", "failed", "cancelled", "canceled", "insufficient_system_resource":
+		return true
+	}
+	return false
 }
 
 func chatResponsesIncompleteReason(finishReason string) string {
@@ -1442,8 +1495,9 @@ func chatResponsesIncompleteReason(finishReason string) string {
 	return ""
 }
 
-func chatMessageToResponsesOutput(message ChatMessage, finishReason string, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName) []ResponsesOutput {
+func chatMessageToResponsesOutput(message ChatMessage, finishReason string, customTools, functionTools map[string]bool, toolSearch bool, namespaceTools map[string]NamespacedToolName) ([]ResponsesOutput, error) {
 	var outputs []ResponsesOutput
+	var toolErr error
 	reasoning := message.reasoningText()
 	if reasoning != "" {
 		outputs = append(outputs, ResponsesOutput{
@@ -1475,10 +1529,12 @@ func chatMessageToResponsesOutput(message ChatMessage, finishReason string, cust
 
 	for _, toolCall := range message.ToolCalls {
 		arguments := toolCall.Function.Arguments
-		if strings.TrimSpace(arguments) == "" {
-			arguments = "{}"
+		customName, custom := customToolCallName(toolCall.Function.Name, customTools, functionTools, namespaceTools)
+		if !validChatToolArguments(arguments, custom, finishReason) {
+			toolErr = ErrInvalidChatToolArguments
+			continue
 		}
-		if customName, ok := customToolCallName(toolCall.Function.Name, customTools, functionTools, namespaceTools); ok {
+		if custom {
 			outputs = append(outputs, ResponsesOutput{
 				Type:   "custom_tool_call",
 				ID:     generateItemID(),
@@ -1497,13 +1553,6 @@ func chatMessageToResponsesOutput(message ChatMessage, finishReason string, cust
 				Arguments: arguments,
 				Status:    "completed",
 			})
-			continue
-		}
-		// Ordinary Responses function_call arguments must contain valid JSON.
-		// Do not mark a truncated non-streaming Chat tool call as completed;
-		// Codex would persist it and poison the next request in the same way as
-		// the streaming variant guarded by ValidateToolCallArguments.
-		if !json.Valid([]byte(arguments)) {
 			continue
 		}
 		if ns, ok := namespaceTools[toolCall.Function.Name]; ok {
@@ -1528,7 +1577,7 @@ func chatMessageToResponsesOutput(message ChatMessage, finishReason string, cust
 		})
 	}
 
-	return outputs
+	return outputs, toolErr
 }
 
 // toolSearchCallArgumentsJSON 把降级 function 调用累积的 arguments 字符串还原为
@@ -1715,15 +1764,8 @@ func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() 
 		if toolCall == nil {
 			continue
 		}
-		if state.toolIsCustom[idx] || state.toolIsToolSearch[idx] {
-			continue
-		}
-		arguments := strings.TrimSpace(toolCall.Function.Arguments)
-		if arguments == "" {
-			continue
-		}
-		if !json.Valid([]byte(arguments)) {
-			return fmt.Errorf("tool call %q (%s) arguments are invalid JSON", toolCall.ID, toolCall.Function.Name)
+		if !validChatToolArguments(toolCall.Function.Arguments, state.toolIsCustom[idx], state.FinishReason) {
+			return ErrInvalidChatToolArguments
 		}
 	}
 	return nil
@@ -1764,7 +1806,7 @@ func ChatCompletionsChunkToResponsesEvents(
 	if chunk == nil || state == nil {
 		return nil
 	}
-	if chunk.ID != "" {
+	if !state.CreatedSent && chunk.ID != "" {
 		state.ResponseID = chunk.ID
 	}
 	if state.Model == "" && chunk.Model != "" {
@@ -1891,11 +1933,39 @@ func ChatCompletionsChunkToResponsesEvents(
 
 // FinalizeChatCompletionsResponsesStream emits terminal Responses events.
 func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStreamState) []ResponsesStreamEvent {
+	events, _ := FinishChatCompletionsResponsesStream(state, nil)
+	return events
+}
+
+// FinishChatCompletionsResponsesStream emits exactly one terminal event. On
+// interruption or invalid arguments never produce a tool .done event, even
+// for a syntactically valid prefix: the remaining chunks may be missing.
+func FinishChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStreamState, streamErr error) ([]ResponsesStreamEvent, error) {
 	if state == nil || state.CompletedSent {
-		return nil
+		return nil, streamErr
 	}
 	var events []ResponsesStreamEvent
 	events = append(events, ensureChatToResponsesCreated(state)...)
+	if streamErr == nil && chatResponsesFinishFailed(state.FinishReason) {
+		streamErr = errors.New("upstream Chat generation failed")
+	}
+	if streamErr == nil {
+		streamErr = state.ValidateToolCallArguments()
+	}
+	if streamErr != nil {
+		out := &ResponsesResponse{
+			ID: state.ResponseID, Object: "response", CreatedAt: state.Created,
+			Model: state.Model, ServiceTier: state.ServiceTier, Usage: state.Usage,
+		}
+		if reason := chatResponsesIncompleteReason(state.FinishReason); reason != "" {
+			out.Status = "incomplete"
+			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: reason}
+		}
+		markChatResponsesFailure(out, streamErr)
+		state.CompletedSent = true
+		events = append(events, chatToResponsesEvent(state, "response."+out.Status, &ResponsesStreamEvent{Response: out}))
+		return events, streamErr
+	}
 
 	// Close a reasoning item that never transitioned to content (reasoning-only
 	// or empty completion).
@@ -1976,7 +2046,7 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 			IncompleteDetails: incompleteDetails,
 		},
 	}))
-	return events
+	return events, nil
 }
 
 func ensureChatToResponsesCreated(state *ChatCompletionsToResponsesStreamState) []ResponsesStreamEvent {
@@ -2197,9 +2267,6 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 		// 名字始终未到导致尚未宣告的调用，收尾前按最终名字兜底宣告。
 		events = append(events, announceChatToolItem(state, i, toolCall, true)...)
 		arguments := toolCall.Function.Arguments
-		if strings.TrimSpace(arguments) == "" {
-			arguments = "{}"
-		}
 		outputIndex := state.ToolOutputIndex[i]
 		if state.toolIsCustom[i] {
 			// custom 调用按 custom_tool_call 生命周期收尾：input 在此处一次性下发
@@ -2328,9 +2395,6 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 			continue
 		}
 		arguments := toolCall.Function.Arguments
-		if strings.TrimSpace(arguments) == "" {
-			arguments = "{}"
-		}
 		if state.toolIsCustom[i] {
 			outputs = append(outputs, ResponsesOutput{
 				Type:   "custom_tool_call",

@@ -457,6 +457,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			})
 		}
 
+		// Smart routing owns the retry budget. Preserve normal upstream error
+		// handling below without generating a second request inside this Forward.
+		if isSmartRouteRequest(ctx) {
+			break
+		}
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken &&
 			attempt < maxRetryAttempts && time.Since(retryStart) < maxRetryElapsed {
 			checkedRotatedToken = true

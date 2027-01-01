@@ -45,6 +45,27 @@ export async function getById(id: number): Promise<ApiKey> {
   return data
 }
 
+export interface RouteCoverage {
+  model: string
+  groups: {
+    group_id: number
+    available: boolean
+    matched_accounts: number
+    reason: 'ok' | 'unavailable' | 'not_allowed' | 'unsupported' | 'no_match' | 'unknown'
+    platform: string
+    rate_multiplier: number
+  }[]
+}
+
+/** Static check for a saved route. Never send a key value or a generation request. */
+export async function getRouteCoverage(id: number, model: string, signal?: AbortSignal): Promise<RouteCoverage> {
+  const { data } = await apiClient.get<RouteCoverage>(`/keys/${id}/route-coverage`, {
+    params: { model },
+    signal
+  })
+  return data
+}
+
 /**
  * Create new API key
  * @param name - Key name
@@ -164,6 +185,7 @@ export async function toggleStatus(id: number, status: 'active' | 'inactive'): P
 export const keysAPI = {
   list,
   getById,
+  getRouteCoverage,
   create,
   update,
   bulkUpdate,

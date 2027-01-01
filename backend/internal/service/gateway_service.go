@@ -903,6 +903,9 @@ type UpstreamFailoverError struct {
 	// account over a fresh connection; the reset is not an account failure and
 	// must not trigger sticky-session escape or a schedule-result failure.
 	ConnectionResetBeforeOutput bool
+	// StreamOutcomeUnknown distinguishes interrupted upstream streams from
+	// genuine HTTP rejections when smart routing sees a synthetic 502.
+	StreamOutcomeUnknown bool
 	// StreamReadErrorCode is the stable client code for an upstream stream that
 	// broke before any output. ClientMessage holds the matching sanitized text.
 	StreamReadErrorCode string

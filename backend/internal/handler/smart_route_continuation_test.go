@@ -59,11 +59,14 @@ func TestSmartRouteContinuationAndAdmission(t *testing.T) {
 	key := &service.APIKey{ID: 101, UserID: 42, User: &service.User{ID: 42}, GroupID: &groups[1].ID, Group: groups[1], FallbackGroupIDs: []int64{2, 3, 4, 5}}
 	const text = `{"model":"m","input":"hello"}`
 	const continuation = `{"model":"m","input":"hello","previous_response_id":"resp_owned"}`
-	run := func(body string, reject bool, status int) []int64 {
+	run := func(body string, reject bool, status int, turnState ...string) []int64 {
 		repo.reads = nil
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", strings.NewReader(body))
+		if len(turnState) > 0 {
+			c.Request.Header.Set("X-Codex-Turn-State", turnState[0])
+		}
 		c.Set(string(middleware.ContextKeyAPIKey), key)
 		var calls []int64
 		h.WithAPIKeySmartRouting(c, func() {
@@ -84,7 +87,13 @@ func TestSmartRouteContinuationAndAdmission(t *testing.T) {
 	require.Equal(t, []int64{1}, repo.reads, "healthy primary must not issue fallback group queries")
 	require.Equal(t, []int64{1, 5}, run(text, true, 200), "skip revoked, subscription and model-ineligible groups")
 	require.Equal(t, []int64{5}, run(text, false, 200))
-	require.Equal(t, []int64{2, 3, 4, 5}, repo.reads)
+	require.Equal(t, []int64{1, 2, 3, 4, 5}, repo.reads, "a missing authenticated group context requires primary admission even during cooldown")
+	require.Equal(t, []int64{1}, run(text, true, 503, "opaque"), "stateful Codex turns cannot migrate on an ambiguous owner")
+	require.Empty(t, repo.reads)
+	groups[1].ModelAllowlist = service.GroupModelAllowlist{Enabled: true, Models: []string{"other"}}
+	require.Empty(t, run(text, false, 503), "primary allowlist must not be bypassed by cooldown")
+	require.Equal(t, []int64{1}, repo.reads)
+	groups[1].ModelAllowlist = service.GroupModelAllowlist{}
 	require.NoError(t, openAI.BindOpenAIHTTPResponseOwner(t.Context(), 5, "resp_owned", key.UserID, key.ID))
 	smartRouteFailure(5, "m")
 	require.Equal(t, []int64{5}, run(continuation, true, 503), "never move a continuation to another group")

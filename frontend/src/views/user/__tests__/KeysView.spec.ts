@@ -14,6 +14,7 @@ const {
   getAvailableGroups,
   getUserGroupRates,
   showError,
+  showWarning,
   showSuccess,
   copyToClipboard,
   isCurrentStep,
@@ -26,6 +27,7 @@ const {
   getAvailableGroups: vi.fn(),
   getUserGroupRates: vi.fn(),
   showError: vi.fn(),
+  showWarning: vi.fn(),
   showSuccess: vi.fn(),
   copyToClipboard: vi.fn(),
   isCurrentStep: vi.fn(),
@@ -61,6 +63,8 @@ const messages: Record<string, string> = {
 vi.mock('@/api', () => ({
   keysAPI: {
     list: listKeys,
+    getById: vi.fn(),
+    getRouteCoverage: vi.fn(),
     create: vi.fn(),
     update: updateKey,
     delete: vi.fn(),
@@ -81,6 +85,7 @@ vi.mock('@/api', () => ({
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError,
+    showWarning,
     showSuccess,
   }),
 }))
@@ -223,13 +228,13 @@ const IconStub = {
   template: '<span data-test="icon">{{ name }}</span>',
 }
 
-const mountView = async () => {
+const mountView = async (realTable = false) => {
   const wrapper = mount(KeysView, {
     global: {
       stubs: {
         AppLayout: AppLayoutStub,
         TablePageLayout: TablePageLayoutStub,
-        DataTable: DataTableStub,
+        DataTable: realTable ? false : DataTableStub,
         Pagination: PaginationStub,
         BaseDialog: {
           props: ['show', 'title'],
@@ -275,12 +280,15 @@ describe('user KeysView column settings', () => {
 
     listKeys.mockReset()
     updateKey.mockReset()
+    vi.mocked(keysAPI.getById).mockReset()
+    vi.mocked(keysAPI.getRouteCoverage).mockReset()
     vi.mocked(keysAPI.create).mockReset()
     getPublicSettings.mockReset()
     getDashboardApiKeysUsage.mockReset()
     getAvailableGroups.mockReset()
     getUserGroupRates.mockReset()
     showError.mockReset()
+    showWarning.mockReset()
     showSuccess.mockReset()
     copyToClipboard.mockReset()
     isCurrentStep.mockReset()
@@ -654,6 +662,193 @@ describe('user KeysView column settings', () => {
       },
       expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
+  })
+
+  describe('saved routing configuration', () => {
+    const groups = ['Primary', 'North', 'South', 'West', 'Plan'].map((name, index) => ({
+      id: index + 1, name, platform: 'anthropic', status: 'active',
+      subscription_type: name === 'Plan' ? 'subscription' : 'standard', rate_multiplier: 1,
+    }))
+    const routed = { ...createApiKey(), group_id: 1, fallback_group_ids: [3, 2] }
+    const groupSelect = (wrapper: VueWrapper) => wrapper.findComponent('[data-tour="key-form-group"]')
+
+    beforeEach(() => {
+      getAvailableGroups.mockResolvedValue(groups)
+      listKeys.mockResolvedValue({ items: [routed], total: 1, pages: 1 })
+      vi.mocked(keysAPI.getById).mockResolvedValue(routed)
+      updateKey.mockResolvedValue(routed)
+    })
+
+    it.each([true, false])('shows the saved order and distinguishes single groups (desktop: %s)', async (desktop) => {
+      const media = vi.spyOn(window, 'matchMedia').mockReturnValue({
+        ...window.matchMedia('(min-width: 768px)'), matches: desktop,
+      })
+      const single = { ...createApiKey(), id: 2, group_id: 2 }
+      listKeys.mockResolvedValueOnce({ items: [routed, single], total: 2, pages: 1 })
+      try {
+        const wrapper = await mountView(true)
+        expect(wrapper.find('table').exists()).toBe(desktop)
+        const rows = wrapper.findAll('[data-test="key-route"]')
+        expect(rows[0].text()).toMatch(/keys.routeSmart.*South.*North/)
+        expect(rows[0].text()).toContain('keys.clickToChangeGroup')
+        expect(rows[1].text()).toContain('keys.routeSingle')
+        expect(rows[1].text()).not.toContain('keys.routeSmart')
+        expect(keysAPI.getRouteCoverage).not.toHaveBeenCalled()
+        wrapper.unmount()
+      } finally {
+        media.mockRestore()
+      }
+    })
+
+    it('writes the new key once, then checks the saved order using its returned ID', async () => {
+      const wrapper = await mountView()
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Routed')
+      groupSelect(wrapper).vm.$emit('update:modelValue', 1)
+      await nextTick()
+      const add = wrapper.findComponent('[aria-label="keys.fallbackGroupsAdd"]')
+      add.vm.$emit('update:modelValue', 2)
+      await nextTick()
+      add.vm.$emit('update:modelValue', 3)
+      await nextTick()
+      await wrapper.get('[aria-label="keys.fallbackGroupMoveDown"]').trigger('click')
+      expect(wrapper.text()).toContain('keys.routeBilling')
+      vi.mocked(keysAPI.create).mockResolvedValue({ ...routed, id: 17 })
+      vi.mocked(keysAPI.getById).mockResolvedValue({ ...routed, id: 17 })
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(vi.mocked(keysAPI.create).mock.calls[0][8]).toEqual([3, 2])
+      expect(keysAPI.getById).toHaveBeenCalledWith(17)
+      expect(showSuccess).toHaveBeenCalledWith('keys.routeVerified')
+      expect(showWarning).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it.each([
+      { group_id: 1, fallback_group_ids: [2, 3] },
+      { group_id: 1, fallback_group_ids: [] },
+      { group_id: 4, fallback_group_ids: [3, 2] },
+    ])('warns instead of claiming success if the saved route differs: %j', async (route) => {
+      vi.mocked(keysAPI.getById).mockResolvedValue({ ...routed, ...route })
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(updateKey).toHaveBeenCalledWith(1, expect.objectContaining({ fallback_group_ids: [3, 2] }))
+      expect(keysAPI.getById).toHaveBeenCalledWith(1)
+      expect(showWarning).toHaveBeenCalledWith('keys.routeMismatch')
+      expect(showSuccess).not.toHaveBeenCalled()
+      expect(listKeys).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+    })
+
+    it('does not treat a failed readback as a failed write or invite duplicate creation', async () => {
+      vi.mocked(keysAPI.create).mockResolvedValue({ ...createApiKey(), group_id: 1 })
+      vi.mocked(keysAPI.getById).mockRejectedValue(new Error('timeout'))
+      const wrapper = await mountView()
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Single')
+      groupSelect(wrapper).vm.$emit('update:modelValue', 1)
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(showWarning).toHaveBeenCalledWith('keys.routeUnverified')
+      expect(keysAPI.create).toHaveBeenCalledOnce()
+      expect(wrapper.find('#key-form').exists()).toBe(false)
+      expect(showError).not.toHaveBeenCalled()
+      expect(showSuccess).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it.each([[3, 'keys.routeDuplicate'], [5, 'keys.fallbackGroupsNeedStandard']])(
+      'preserves fallbacks and blocks an incompatible primary group %i until edited', async (id, message) => {
+        const wrapper = await mountView()
+        await getButtonByText(wrapper, 'common.edit').trigger('click')
+        groupSelect(wrapper).vm.$emit('update:modelValue', id)
+        await nextTick()
+        expect(wrapper.get('[role="alert"]').text()).toBe(message)
+        expect(wrapper.findAll('[aria-label="keys.fallbackGroupRemove"]')).toHaveLength(2)
+        await wrapper.get('#key-form').trigger('submit')
+        expect(updateKey).not.toHaveBeenCalled()
+        wrapper.unmount()
+      },
+    )
+
+    it('keeps stale fallbacks visible until explicitly removed and verifies the cleared route', async () => {
+      getAvailableGroups.mockResolvedValue([groups[0]])
+      vi.mocked(keysAPI.getById).mockResolvedValue({ ...createApiKey(), group_id: 1 })
+      const wrapper = await mountView()
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      expect(wrapper.get('[role="alert"]').text()).toBe('keys.routeInvalidFallback')
+      expect(wrapper.get('#key-form').text()).toMatch(/#3.*#2/)
+      await wrapper.get('[aria-label="keys.fallbackGroupRemove"]').trigger('click')
+      await wrapper.get('[aria-label="keys.fallbackGroupRemove"]').trigger('click')
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+      expect(updateKey).toHaveBeenCalledWith(1, expect.objectContaining({ fallback_group_ids: [] }))
+      expect(keysAPI.getById).toHaveBeenCalledWith(1)
+      expect(showSuccess).toHaveBeenCalledWith('keys.routeVerified')
+      wrapper.unmount()
+    })
+
+    it('rejects quick-switch conflicts and only sends the primary ID for valid switches', async () => {
+      const wrapper = await mountView(true)
+      const switchTo = async (id: number) => {
+        await wrapper.get('button[title="keys.clickToChangeGroup"]').trigger('click')
+        await wrapper.get('[data-group-id="' + id + '"]').trigger('click')
+        await flushPromises()
+      }
+      await switchTo(3)
+      expect(showError).toHaveBeenCalledWith('keys.routeDuplicate')
+      await switchTo(5)
+      expect(showError).toHaveBeenCalledWith('keys.fallbackGroupsNeedStandard')
+      expect(updateKey).not.toHaveBeenCalled()
+      vi.mocked(keysAPI.getById).mockResolvedValue({ ...routed, group_id: 4 })
+      await switchTo(4)
+      expect(updateKey).toHaveBeenCalledWith(1, { group_id: 4 })
+      expect(keysAPI.getById).toHaveBeenCalledWith(1)
+      expect(showSuccess).toHaveBeenCalledWith('keys.routeVerified')
+      wrapper.unmount()
+    })
+
+    it('checks coverage on demand and renders only aggregate matches and public group metadata', async () => {
+      const wrapper = await mountView(true)
+      await getButtonByText(wrapper, 'keys.coverage.title').trigger('click')
+      const form = wrapper.get('#route-coverage-form')
+      const input = form.get('input')
+      await input.setValue('   ')
+      await form.trigger('submit')
+      await input.setValue('模'.repeat(171))
+      await form.trigger('submit')
+      expect(keysAPI.getRouteCoverage).not.toHaveBeenCalled()
+      await input.setValue('  text-2  ')
+      vi.mocked(keysAPI.getRouteCoverage).mockResolvedValue({
+        model: 'text-2',
+        groups: [
+          { group_id: 1, platform: 'openai', rate_multiplier: 0.75, matched_accounts: 6, available: true, reason: 'ok' },
+          { group_id: 3, platform: 'openai', rate_multiplier: 1, matched_accounts: 0, available: false, reason: 'no_match' },
+          { group_id: 9, platform: '', rate_multiplier: 0, matched_accounts: 0, available: false, reason: 'not_allowed' },
+        ],
+      })
+      await form.trigger('submit')
+      await flushPromises()
+      expect(keysAPI.getRouteCoverage).toHaveBeenCalledWith(1, 'text-2', expect.any(AbortSignal))
+      const dialog = wrapper.get('[role="dialog"]')
+      expect(dialog.text()).toContain('keys.coverage.hint')
+      expect(dialog.text()).not.toContain(routed.key)
+      expect(dialog.text()).toMatch(/Primary.*South.*#9/)
+      expect(dialog.text()).toContain('0.75×')
+      expect(dialog.text()).not.toContain('0×')
+      expect(dialog.text()).toContain('keys.coverage.reason.no_match')
+      expect(dialog.text()).toContain('keys.coverage.reason.not_allowed')
+      await input.setValue('another-model')
+      expect(dialog.text()).not.toContain('keys.coverage.reason.no_match')
+      vi.mocked(keysAPI.getRouteCoverage).mockRejectedValueOnce(new Error('private diagnostic'))
+      await form.trigger('submit')
+      await flushPromises()
+      expect(dialog.text()).toContain('keys.coverage.failed')
+      expect(dialog.text()).not.toContain('private diagnostic')
+      wrapper.unmount()
+    })
   })
 
   describe('create provider selection', () => {

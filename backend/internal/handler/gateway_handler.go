@@ -360,14 +360,25 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		c.Request = c.Request.WithContext(h.gatewayService.WithSingleAntigravityAccountGroupProbe(c.Request.Context(), apiKey.GroupID))
 
 		for {
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0)) // Gemini 不使用会话限制
+			if !smartRouteWithinBudget(c) {
+				smartRouteBudgetError(c)
+				return
+			}
+			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, sessionKey, reqModel, smartRouteExclusions(c, fs.FailedAccountIDs), "", int64(0)) // Gemini 不使用会话限制
 			if err != nil {
+				if smartRouteSelectionFailed(c, err) {
+					return
+				}
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
 					cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, service.PlatformGemini, err)
+					if smartRouteSessionFor(c) != nil {
+						cls = classifySelectionFailureError(err, cls)
+						cls.applyRetryAfter(c)
+					}
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -378,7 +389,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Bool("model_not_found", cls.ModelNotFound),
 						zap.Error(err),
 					)
-					if !cls.ModelNotFound {
+					if !cls.ModelNotFound && cls.Status != http.StatusTooManyRequests {
 						cls.Message = "No available accounts: " + err.Error()
 					}
 					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
@@ -404,6 +415,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if !smartRouteAcquireAccount(c, account.ID) || !smartRouteProtocolTextAccount(c, account, reqModel, channelMapping.MappedModel) {
+				releaseCompositePoolSelection(selection)
+				fs.FailedAccountIDs[account.ID] = struct{}{}
+				continue
+			}
 			stickyGuard.RecordSelection(apiKey.GroupID, selection)
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 				return
@@ -482,6 +498,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 			latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 			if vetoed {
+				smartRoutePolicyDenied(c)
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
@@ -492,6 +509,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
 					return
 				}
+				continue
+			}
+			if latest != account && !smartRouteProtocolTextAccount(c, latest, reqModel, channelMapping.MappedModel) {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				fs.FailedAccountIDs[account.ID] = struct{}{}
 				continue
 			}
 			account = latest
@@ -516,6 +540,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
 			// 记录 Forward 前排除心跳后的已写入字节数，Forward 后若增加则说明语义 SSE 内容已发，禁止 failover
+			if !smartRouteWithinBudget(c) {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				smartRouteBudgetError(c)
+				return
+			}
+			guard := smartRouteBeginForward(c, account.ID)
 			writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 			if account.Platform == service.PlatformAntigravity {
 				result, err = h.antigravityGatewayService.ForwardGemini(
@@ -532,12 +564,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			} else {
 				result, err = h.geminiCompatService.Forward(requestCtx, c, account, body)
 			}
+			guard.finish(c, err, result != nil)
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
 			if err != nil {
-				var failoverErr *service.UpstreamFailoverError
-				if errors.As(err, &failoverErr) {
+				if failoverErr := smartRouteHandlerFailover(c, err, result != nil); failoverErr != nil {
 					// 流式语义内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
 					if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 						h.handleFailoverExhausted(c, failoverErr, service.PlatformGemini, true)
@@ -585,7 +617,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					forwardFailedFields = append(forwardFailedFields, zap.Int64p("proxy_id", account.ProxyID))
 				}
 				reqLog.Error("gateway.forward_failed", forwardFailedFields...)
-				return
+				if result == nil || guard == nil {
+					return
+				}
 			}
 
 			// RPM 计数递增（Forward 成功后）
@@ -597,8 +631,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 
-			stickyGuard.MarkServed()
-			if stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) {
+			if err == nil {
+				stickyGuard.MarkServed()
+			}
+			if err == nil && stickyGuard.ShouldRefreshOnSuccess(apiKey.GroupID, account.ID) {
 				bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 				replaceable := stickyGuard.ReplaceableAccountIDs(apiKey.GroupID, account.ID, nil)
 				if bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, apiKey.GroupID, sessionKey, account.ID, replaceable); bindErr != nil {
@@ -634,6 +670,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
+			c.Set(smartRouteUsageSubmittedContextKey, true)
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 					Result:             result,
@@ -754,14 +791,25 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					selectCtx = maskedCtx
 				}
 			}
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionKey, schedReqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			if !smartRouteWithinBudget(c) {
+				smartRouteBudgetError(c)
+				return
+			}
+			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionKey, schedReqModel, smartRouteExclusions(c, fs.FailedAccountIDs), parsedReq.MetadataUserID, subject.UserID)
 			if err != nil {
+				if smartRouteSelectionFailed(c, err) {
+					return
+				}
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
 					cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, currentAPIKey, reqModel, reqModel, platform, err)
+					if smartRouteSessionFor(c) != nil {
+						cls = classifySelectionFailureError(err, cls)
+						cls.applyRetryAfter(c)
+					}
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -773,7 +821,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Bool("model_not_found", cls.ModelNotFound),
 						zap.Error(err),
 					)
-					if !cls.ModelNotFound {
+					if !cls.ModelNotFound && cls.Status != http.StatusTooManyRequests {
 						cls.Message = "No available accounts: " + err.Error()
 					}
 					cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
@@ -812,6 +860,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if !smartRouteAcquireAccount(c, account.ID) {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				fs.FailedAccountIDs[account.ID] = struct{}{}
+				continue
+			}
 			stickyGuard.RecordSelection(schedAPIKey.GroupID, selection)
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 				return
@@ -875,6 +929,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					attemptPolicy.Failure.MessagesDispatchForbidden = true
 				}
 				if attemptPolicy.Failure.denied() {
+					smartRoutePolicyDenied(c)
 					releaseCompositePoolSelection(selection)
 					// 选号链可能已为该账号注册会话槽：排除前释放，镜像 profit-veto 分支。
 					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
@@ -897,6 +952,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					continue
 				}
+			}
+			if !smartRouteCompositeMessagesTextAccount(c, schedAPIKey, account, schedReqModel, attemptPolicy.Mapping) {
+				releaseCompositePoolSelection(selection)
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				fs.FailedAccountIDs[account.ID] = struct{}{}
+				continue
 			}
 			// 账号池选中 anthropic 账号：按单目标 anthropic 语义补齐分组推理强度策略（放在槽位获取前）。
 			if isPoolRequest {
@@ -992,6 +1053,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 			latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 			if vetoed {
+				smartRoutePolicyDenied(c)
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
@@ -1005,6 +1067,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 尝试被否决（从未转发），立即释放该账号的会话注册
 				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 				delete(sessionSlotAccounts, account.ID)
+				continue
+			}
+			if latest != account && !smartRouteCompositeMessagesTextAccount(c, schedAPIKey, latest, schedReqModel, attemptPolicy.Mapping) {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				fs.FailedAccountIDs[account.ID] = struct{}{}
 				continue
 			}
 			account = latest
@@ -1126,6 +1196,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if selection.ProfitGateActive() {
 				attemptedAccountIDs = append(attemptedAccountIDs, account.ID)
 			}
+			if !smartRouteWithinBudget(c) {
+				if queueRelease != nil {
+					queueRelease()
+				}
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				smartRouteBudgetError(c)
+				return
+			}
+			guard := smartRouteBeginForward(c, account.ID)
 			canCrossFamilyDispatch := compositeOrPoolDispatchActive(isPoolRequest, schedAPIKey)
 			// 记录 Forward 前排除心跳后的已写入字节数，Forward 后若增加则说明语义 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
@@ -1155,6 +1236,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			} else {
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
 			}
+			guard.finish(c, err, result != nil || delegatedResult != nil)
 			nonStreamDrain.noteForward(account, result, err)
 
 			// 兜底释放串行锁（正常情况已通过回调提前释放）
@@ -1186,6 +1268,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
 			// 错误路径共用：后者若不入账，上游已计量的请求会完全漏记漏计费（#5148）。
 			submitForwardUsage := func(result *service.ForwardResult) {
+				c.Set(smartRouteUsageSubmittedContextKey, true)
 				logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
 				if delegatedResult != nil {
 					quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
@@ -1292,7 +1375,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Any("fallback_group_id", fallbackGroupID),
 						zap.Bool("fallback_used", fallbackUsed),
 					)
-					if !fallbackUsed && fallbackGroupID != nil && *fallbackGroupID > 0 {
+					if guard == nil && !fallbackUsed && fallbackGroupID != nil && *fallbackGroupID > 0 {
 						fallbackGroup, err := h.gatewayService.ResolveGroupByID(c.Request.Context(), *fallbackGroupID)
 						if err != nil {
 							reqLog.Warn("gateway.resolve_fallback_group_failed", zap.Int64("fallback_group_id", *fallbackGroupID), zap.Error(err))
@@ -1340,8 +1423,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)
 					return
 				}
-				var failoverErr *service.UpstreamFailoverError
-				if errors.As(err, &failoverErr) {
+				if failoverErr := smartRouteHandlerFailover(c, err, result != nil || delegatedResult != nil); failoverErr != nil {
 					// 流式语义内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
 					if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
